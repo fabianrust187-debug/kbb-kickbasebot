@@ -60,15 +60,35 @@ client.once(Events.ClientReady, async () => {
   // restored from Discord immediately after login.
   await new Promise(resolve => setTimeout(resolve, 8_000));
 
-  await ensureLivetickerNotificationControl(client);
-  await installLivetickerNotificationSendGuard(client);
+  // Install opt-out guard BEFORE starting either feed. Refreshing old
+  // control messages can require many Discord history requests and must
+  // never delay or prevent the Bundesliga scheduler from starting.
+  try {
+    await installLivetickerNotificationSendGuard(client);
+  } catch (error) {
+    console.error(`❌ Liveticker notification guard startup: ${error?.message || error}`);
+  }
 
-  startKickbaseTransferFeedScheduler(client);
-  console.log(`💸 Automatic Kickbase transfer feed scheduler started in liveticker ${LIVETICKER_CHANNEL_ID}.`);
+  try {
+    startKickbaseTransferFeedScheduler(client);
+    console.log(`💸 Automatic Kickbase transfer feed scheduler started in liveticker ${LIVETICKER_CHANNEL_ID}.`);
+  } catch (error) {
+    console.error(`❌ Kickbase transfer feed startup: ${error?.message || error}`);
+  }
 
-  const { startBundesligaLiveFeedSchedulerV5 } = await import("./utils/bundesligaLiveFeedSchedulerV5.js");
-  startBundesligaLiveFeedSchedulerV5(client);
-  console.log(`⚽ Bundesliga live feed V5 scheduler started in liveticker ${LIVETICKER_CHANNEL_ID}.`);
+  try {
+    const { startBundesligaLiveFeedSchedulerV5 } = await import("./utils/bundesligaLiveFeedSchedulerV5.js");
+    startBundesligaLiveFeedSchedulerV5(client);
+    console.log(`⚽ Bundesliga live feed V5 scheduler started in liveticker ${LIVETICKER_CHANNEL_ID}.`);
+  } catch (error) {
+    console.error(`❌ Bundesliga live feed V5 startup: ${error?.stack || error}`);
+  }
+
+  // This long-running control-message maintenance is independent from the
+  // feeds. Any error is reported without stopping Bundesliga notifications.
+  void ensureLivetickerNotificationControl(client).catch(error => {
+    console.error(`❌ Liveticker notification control startup: ${error?.stack || error}`);
+  });
 
   console.log("🧪 Kickbase diagnostics routes active.");
 });
