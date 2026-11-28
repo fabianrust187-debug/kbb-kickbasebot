@@ -1,6 +1,6 @@
 {
   "name": "kbb-kickbasebot",
-  "version": "0.8.5",
+  "version": "0.8.6",
   "description": "187 KICKBASEBANDE Discord Bot for Kickbase league management",
   "type": "module",
   "main": "src/bot.js",
