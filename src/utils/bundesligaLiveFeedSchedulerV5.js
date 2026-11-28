@@ -25,6 +25,12 @@ const OLD_MARKERS = ["KBBLIVE4:", "KBBLIVE3:", "KBBLIVE2:", "KBBLIVE:", "KBBGOAL
 const RED_POINTS = -75;
 const YELLOW_RED_POINTS = -50;
 const HISTORY_SCAN_LIMIT = 100;
+const HISTORY_SCAN_PAGES = 5;
+// A slow or incomplete Kickbase ownership API must never permanently silence
+// the Bundesliga ticker. Briefly wait for a healthy snapshot, then publish
+// verified ESPN events with explicitly limited owner information.
+const OWNER_GRACE_MS = Math.max(15_000, Number(process.env.KBB_GOAL_OWNER_GRACE_MS || 60_000));
+const OWNER_LOOKUP_TIMEOUT_MS = Math.max(5_000, Number(process.env.KBB_GOAL_OWNER_TIMEOUT_MS || 15_000));
 
 const states = new Map();
 const runningGuilds = new Set();
@@ -511,21 +517,50 @@ function actions(summary, event) {
 
 async function hydrate(channel, botId) {
   const seen = new Set();
-  const messages = await channel.messages.fetch({ limit: HISTORY_SCAN_LIMIT }).catch(() => null);
-  if (!messages) return seen;
-  for (const message of messages.values()) {
-    if (message.author?.id !== botId) continue;
-    for (const embed of message.embeds || []) {
-      const footer = String(embed?.footer?.text || "");
-      for (const prefix of [MARKER, ...OLD_MARKERS]) {
-        const pos = footer.indexOf(prefix);
-        if (pos < 0) continue;
-        const value = footer.slice(pos + prefix.length).trim().split(/\s+/)[0];
-        if (value) seen.add(value);
+  let before;
+  for (let page = 0; page < HISTORY_SCAN_PAGES; page++) {
+    const messages = await channel.messages.fetch({
+      limit: HISTORY_SCAN_LIMIT,
+      ...(before ? { before } : {}),
+    }).catch(() => null);
+    if (!messages?.size) break;
+    const batch = [...messages.values()];
+    for (const message of batch) {
+      if (message.author?.id !== botId) continue;
+      for (const embed of message.embeds || []) {
+        const footer = String(embed?.footer?.text || "");
+        for (const prefix of [MARKER, ...OLD_MARKERS]) {
+          const pos = footer.indexOf(prefix);
+          if (pos < 0) continue;
+          const value = footer.slice(pos + prefix.length).trim().split(/\s+/)[0];
+          if (value) seen.add(value);
+        }
       }
     }
+    const oldest = batch.sort((a, b) => a.createdTimestamp - b.createdTimestamp)[0];
+    before = oldest?.id;
+    if (!before || messages.size < HISTORY_SCAN_LIMIT) break;
   }
   return seen;
+}
+
+async function ownershipWithTimeout() {
+  let timer;
+  try {
+    return await Promise.race([
+      getReliableKickbaseOwnership(),
+      new Promise(resolve => {
+        timer = setTimeout(() => resolve({
+          ok: false,
+          code: "OWNER_TIMEOUT",
+          error: `Besitzerabfrage dauerte länger als ${OWNER_LOOKUP_TIMEOUT_MS}ms`,
+          players: [],
+        }), OWNER_LOOKUP_TIMEOUT_MS);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 async function discordManagerMap(guild) {
@@ -566,10 +601,13 @@ function ownerTag(playerOwner, managerMap) {
     : { text: ` (**${escapeDiscord(playerOwner.managerName)}**)`, userId: null };
 }
 
-function buildPost(event, action, ownership, managerMap) {
+function buildPost(event, action, ownership, managerMap, { degraded = false } = {}) {
   const match = teams(event);
   const playerOwner = findOwnerInOwnershipSnapshot(action.playerName, ownership);
   const tag = ownerTag(playerOwner, managerMap);
+  const ownershipWarning = degraded
+    ? "⚠️ Kickbase-Besitzerabgleich vorübergehend eingeschränkt; Manager-Markierungen können fehlen."
+    : null;
 
   if (action.kind === "goal") {
     const assistOwner = action.assist
@@ -590,6 +628,7 @@ function buildPost(event, action, ownership, managerMap) {
             : `## ⚽ **${action.score} durch ${escapeDiscord(action.scorer)}**${tag.text}`,
           action.assist ? `🎯 Vorlage: **${escapeDiscord(action.assist)}**${assistTag.text}` : null,
           flags.length ? `ℹ️ ${flags.join(" • ")}` : null,
+          ownershipWarning,
           "",
           `**${escapeDiscord(match.home.name)} ${action.score} ${escapeDiscord(match.away.name)}**`,
           `⏱️ **${action.minute}. Minute**`,
@@ -613,6 +652,7 @@ function buildPost(event, action, ownership, managerMap) {
           Number.isFinite(playerOwner?.livePoints)
             ? `📊 Aktuelle Kickbase-Livepunkte: **${playerOwner.livePoints}**`
             : null,
+          ownershipWarning,
           "",
           `**${escapeDiscord(match.home.name)} vs. ${escapeDiscord(match.away.name)}**`,
           `⏱️ **${action.minute}. Minute**`,
@@ -631,6 +671,7 @@ function buildPost(event, action, ownership, managerMap) {
       description: [
         `## 🚑 **${escapeDiscord(action.playerName)}**${tag.text}`,
         "Der Spieler musste laut Live-Daten **verletzungsbedingt ausgewechselt** werden.",
+        ownershipWarning,
         "",
         `**${escapeDiscord(match.home.name)} vs. ${escapeDiscord(match.away.name)}**`,
         `⏱️ **${action.minute}. Minute**`,
@@ -670,6 +711,9 @@ async function processGuild(guild) {
         initializedEvents: new Set(),
         pendingGoals: new Map(),
         pendingInjuries: new Map(),
+        // Original messages are edited if the Kickbase owner index recovers.
+        pendingOwnershipEdits: new Map(),
+        ownershipUnavailableSince: null,
       };
       states.set(guild.id, state);
     }
@@ -687,7 +731,10 @@ async function processGuild(guild) {
     for (const event of games) {
       const eventId = String(event?.id || "").trim();
       if (!eventId) continue;
-      if (!isLive(event) && !(isCompleted(event) && state.initializedEvents.has(eventId))) continue;
+      // Also consider matches completed earlier TODAY. If the bot restarted
+      // mid-match or was offline, missing events can be recovered once without
+      // relying on having initialized this particular process earlier.
+      if (!isLive(event) && !isCompleted(event)) continue;
 
       const summary = await fetchJson(summaryUrl(eventId)).catch(error => {
         console.warn(`⚠️ Bundesliga V5 summary ${eventId}: ${error?.message || error}`);
@@ -700,9 +747,8 @@ async function processGuild(guild) {
       state.initializedEvents.add(eventId);
 
       if (firstObservation) {
-        for (const action of current) state.seen.add(action.key);
-        console.log(`🛡️ Bundesliga V5 baseline ${eventId}: ${current.length} existing event(s)`);
-        continue;
+        const notYetPublished = current.filter(action => !state.seen.has(action.key)).length;
+        console.log(`♻️ Bundesliga V5 backfill ${eventId}: ${notYetPublished} unseen / ${current.length} total event(s)`);
       }
 
       for (const action of current) {
@@ -757,25 +803,53 @@ async function processGuild(guild) {
       }
     }
 
-    if (!ready.length) return;
+    if (!ready.length && !state.pendingOwnershipEdits.size) return;
 
     const [ownership, managerMap] = await Promise.all([
-      getReliableKickbaseOwnership(),
+      ownershipWithTimeout(),
       discordManagerMap(guild),
     ]);
-    if (!ownership.ok) {
-      // Do not mark events as seen or send them without owner information.
-      // The ESPN events remain available on the next poll, including after
-      // final whistle as long as this match was observed live.
-      console.warn(`⏳ Bundesliga V5 deferred ${ready.length} event(s): Kickbase owner lookup unavailable (${ownership.error || ownership.code})`);
-      return;
+
+    // If the original post had to go out without full Kickbase owners, edit
+    // it once a complete snapshot becomes available. Do not send it again,
+    // thereby retaining the original timestamp and avoiding duplicate pings.
+    if (ownership.ok && state.pendingOwnershipEdits.size) {
+      for (const [key, pending] of state.pendingOwnershipEdits) {
+        try {
+          const original = await channel.messages.fetch(pending.messageId);
+          const corrected = buildPost(pending.event, pending.action, ownership, managerMap);
+          await original.edit({ embeds: [corrected.embed] });
+          state.pendingOwnershipEdits.delete(key);
+          console.log(`👤 Bundesliga V5 owner details refreshed: ${pending.action.playerName}`);
+        } catch (error) {
+          console.warn(`⚠️ Bundesliga V5 owner refresh failed ${key}: ${error?.message || error}`);
+        }
+      }
     }
+
+    if (!ready.length) return;
+
+    if (!ownership.ok) {
+      state.ownershipUnavailableSince ||= Date.now();
+      const elapsed = Date.now() - state.ownershipUnavailableSince;
+      if (elapsed < OWNER_GRACE_MS) {
+        console.warn(`⏳ Bundesliga V5 waiting for Kickbase owners (${elapsed}ms/${OWNER_GRACE_MS}ms): ${ownership.error || ownership.code}`);
+        return;
+      }
+      console.warn(`⚠️ Bundesliga V5 DEGRADED: publishing ${ready.length} ESPN event(s) despite incomplete Kickbase owners: ${ownership.error || ownership.code}`);
+    } else {
+      state.ownershipUnavailableSince = null;
+    }
+
+    const effectiveOwnership = ownership.ok
+      ? ownership
+      : { ...ownership, ok: true, players: Array.isArray(ownership.players) ? ownership.players : [] };
 
     ready.sort((a, b) => a.action.sort - b.action.sort);
     for (const { event, action } of ready) {
       if (state.seen.has(action.key)) continue;
 
-      const post = buildPost(event, action, ownership, managerMap);
+      const post = buildPost(event, action, effectiveOwnership, managerMap, { degraded: !ownership.ok });
       const sent = await channel.send({
         embeds: [post.embed],
         allowedMentions: { users: post.mentions, parse: [] },
@@ -786,6 +860,16 @@ async function processGuild(guild) {
       if (!sent) continue;
 
       state.seen.add(action.key);
+      if (!ownership.ok) {
+        state.pendingOwnershipEdits.set(action.key, {
+          messageId: sent.id,
+          event, action,
+        });
+        // Keep the correction queue bounded during prolonged API outages.
+        if (state.pendingOwnershipEdits.size > 100) {
+          state.pendingOwnershipEdits.delete(state.pendingOwnershipEdits.keys().next().value);
+        }
+      }
       state.pendingGoals.delete(action.key);
       state.pendingInjuries.delete(action.key);
       console.log([
