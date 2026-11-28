@@ -1,3 +1,5 @@
+import { ACTIVE_MANAGER_TARGET } from "./activeManagerRoster.js";
+
 const API_BASE = "https://api.kickbase.com/v4";
 const DEFAULT_LEAGUE_NAME = process.env.KICKBASE_LEAGUE_NAME || "187 KICKBASEBANDE";
 const REQUEST_TIMEOUT_MS = Math.max(3000, Number(process.env.KICKBASE_API_TIMEOUT_MS || 10000));
@@ -412,7 +414,9 @@ export async function getReliableKickbaseOwnership({ force = false } = {}) {
 
       // A successful HTTP response is not necessarily a usable owner index.
       // Do not publish dozens of ownerless live events during a Kickbase outage.
-      const expectedManagers = Math.max(1, Number(process.env.TOP5_MANAGER_TARGET || 14));
+      // The league has 13 active managers since Raps left. A stale hosting
+      // variable of 14 must never make this index appear incomplete.
+      const expectedManagers = ACTIVE_MANAGER_TARGET;
       const loadedManagers = new Set(squadPlayers.map(player => player.managerId).filter(Boolean));
       const valid = managers.length >= Math.ceil(expectedManagers * 0.85)
         && loadedManagers.size >= Math.ceil(expectedManagers * 0.85)
