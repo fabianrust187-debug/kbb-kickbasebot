@@ -726,6 +726,12 @@ async function processGuild(guild) {
 
     const board = await fetchJson(scoreboardUrl());
     const games = Array.isArray(board?.events) ? board.events : [];
+    if (!state.lastHeartbeatAt || Date.now() - state.lastHeartbeatAt >= 5 * 60_000) {
+      state.lastHeartbeatAt = Date.now();
+      const liveCount = games.filter(isLive).length;
+      const completedCount = games.filter(isCompleted).length;
+      console.log(`🏟️ Bundesliga V5 poll: date=${berlinDate()}, games=${games.length}, live=${liveCount}, completed=${completedCount}, pendingOwnerEdits=${state.pendingOwnershipEdits.size}`);
+    }
     const ready = [];
 
     for (const event of games) {
