@@ -154,10 +154,10 @@ test("ownership recovery must not erase the confirmed late assist", async () => 
   await process(mock.guild);
   assert.equal(mock.sent.length, 0, "during the owner grace period the goal remains pending");
 
-  mock.time(40_000);
+  mock.time(10_000);
   await process(mock.guild);
   assert.equal(mock.sent.length, 0);
-  mock.time(65_000);
+  mock.time(20_000);
   await process(mock.guild);
   assert.equal(mock.sent.length, 1);
 
