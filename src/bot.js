@@ -11,6 +11,7 @@ import kbbCommand from "./commands/kbb.js";
 import { runKbbHelp, runKickbaseInfo } from "./commands/kbbDiagnostics.js";
 import { runKickbaseFeedTest } from "./commands/kbbFeedTest.js";
 import { runKickbaseOwnerTest } from "./commands/kbbOwnerTest.js";
+import { runLivetickerStatus } from "./commands/kbbLivetickerStatus.js";
 import { runTop5MarketValueRetry } from "./commands/kbbTop5MarketValueRetry.js";
 import { runTop5Start } from "./commands/kbbTop5Start.js";
 import { startTop5DeadlineScheduler } from "./utils/top5Deadline.js";
@@ -123,6 +124,12 @@ client.on(Events.InteractionCreate, async (interaction) => {
         console.log(`💰 /kbb top5-mw-retry requested by ${interaction.user.tag} (${interaction.user.id})`);
         if (!interaction.deferred && !interaction.replied) await interaction.deferReply({ ephemeral: true });
         return runTop5MarketValueRetry(interaction);
+      }
+      if (subcommand === "liveticker-status") {
+        if (!interaction.deferred && !interaction.replied) {
+          await interaction.deferReply({ ephemeral: true });
+        }
+        return runLivetickerStatus(interaction);
       }
       if (subcommand === "owner-test") {
         console.log(`🔎 /kbb owner-test requested by ${interaction.user.tag} (${interaction.user.id})`);
