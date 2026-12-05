@@ -34,6 +34,8 @@ export async function runLivetickerStatus(interaction) {
       `**Spiele im ESPN-Scoreboard:** ${report.todayGames}`,
       `**Laufend / beendet / auswertbar:** ${report.liveGames} / ${report.completedGames} / ${report.eligibleGames}`,
       `**Erkannte Tore / Ereignisse:** ${report.parsedGoals} / ${report.parsedActions}`,
+      `**OpenLigaDB-Ersatzquelle (letzter Poll):** ${report.openLigaDbFallbackGoals === null ? "noch nicht geprüft" : `${report.openLigaDbFallbackGoals} Tore erkannt`}`,
+      report.openLigaDbFallbackError ? `**Ersatzquelle-Fehler:** ${report.openLigaDbFallbackError}` : "",
       `**Fehlerhafte Spiel-Details:** ${report.matchSummariesFailed}`,
       `**Bereits bekannte Ereignisse:** ${report.seenEvents}`,
       `**Wartende Tore / Verletzungen:** ${report.pendingGoals} / ${report.pendingInjuries}`,
