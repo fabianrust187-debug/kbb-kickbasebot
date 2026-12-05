@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { semanticGoalKey, fetchOpenLigaDbGoals } from "../src/utils/openLigaDbFallback.js";
 
 // Isolate the scheduler's core logic without Discord, ESPN or Kickbase HTTP.
 // This prevents accidental network requests and still exercises the same
@@ -73,6 +74,8 @@ test("a missing Kickbase ownership API does not silence ESPN goals indefinitely;
     process: { env: { KBB_GOAL_CHANNEL_ID: "test-channel", KBB_GOAL_OWNER_GRACE_MS: "15000" } },
     crypto: cryptoStub,
     advanceBundesligaGoalScore: () => ({ home: 1, away: 0, verified: true, conflict: false }),
+    semanticGoalKey,
+    fetchOpenLigaDbGoals,
     buildKbbEmbed: payload => payload,
     getManagers: () => [],
     findOwnerInOwnershipSnapshot: () => null,
