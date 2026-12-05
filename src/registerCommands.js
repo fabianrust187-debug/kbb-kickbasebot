@@ -45,6 +45,11 @@ function addKbbDiagnosticSubcommands(json) {
     },
     {
       type: 1,
+      name: "liveticker-status",
+      description: "Bundesliga-ESPN-Datenquelle, Spiele und Tore live diagnostizieren (Admin)",
+    },
+    {
+      type: 1,
       name: "owner-test",
       description: "Kickbase-Besitzer eines Spielers prüfen",
       options: [
