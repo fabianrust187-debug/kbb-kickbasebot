@@ -522,6 +522,7 @@ function actions(summary, event) {
 
 async function hydrate(channel, botId) {
   const seen = new Set();
+  const goalMessages = new Map();
   let before;
   for (let page = 0; page < HISTORY_SCAN_PAGES; page++) {
     const messages = await channel.messages.fetch({
@@ -535,7 +536,18 @@ async function hydrate(channel, botId) {
       for (const embed of message.embeds || []) {
         const footer = String(embed?.footer?.text || "");
         const semanticPosition = footer.indexOf(SEMANTIC_MARKER);
-        if (semanticPosition >= 0) seen.add(footer.slice(semanticPosition).trim().split(/\s+/)[0]);
+        if (semanticPosition >= 0) {
+          const semantic = footer.slice(semanticPosition).trim().split(/\s+/)[0];
+          seen.add(semantic);
+          // Keep the newest current-day message for a goal. This allows
+          // updating a missing assist instead of re-posting the goal.
+          if (!goalMessages.has(semantic) && semantic.startsWith(`${SEMANTIC_MARKER}${berlinDate()}:`)) {
+            goalMessages.set(semantic, {
+              messageId: message.id,
+              hasAssist: /(?:^|\n)🎯\s*Vorlage\s*:/i.test(String(embed.description || "")),
+            });
+          }
+        }
         for (const prefix of [MARKER, ...OLD_MARKERS]) {
           const pos = footer.indexOf(prefix);
           if (pos < 0) continue;
@@ -548,7 +560,33 @@ async function hydrate(channel, botId) {
     before = oldest?.id;
     if (!before || messages.size < HISTORY_SCAN_LIMIT) break;
   }
-  return seen;
+  return { seen, goalMessages };
+}
+
+function addConfirmedAssistToMessage(original, action, ownership, managerMap) {
+  if (!action?.assist || action.ownGoal) return null;
+  const previous = original?.embeds?.[0];
+  const previousEmbed = previous?.toJSON?.() || previous;
+  const description = String(previousEmbed?.description || "");
+  if (!description || /(?:^|\n)🎯\s*Vorlage\s*:/i.test(description)) return null;
+
+  const owner = ownership?.ok
+    ? findOwnerInOwnershipSnapshot(action.assist, ownership)
+    : null;
+  const tag = ownerTag(owner, managerMap);
+  const assistLine = `🎯 Vorlage: **${escapeDiscord(action.assist)}**${tag.text}`;
+
+  // Never replace the scorer, original match, score, timestamp or dedup footer.
+  const lines = description.split("\n");
+  const goalLineIndex = lines.findIndex(line => line.includes("⚽") && line.includes("durch"));
+  if (goalLineIndex < 0) return null;
+  lines.splice(goalLineIndex + 1, 0, assistLine);
+  const revised = lines.join("\n")
+    .replace("ℹ️ Quelle: OpenLigaDB (Ersatzquelle, ohne bestätigte Vorlagen)",
+      "ℹ️ Tor: OpenLigaDB • Vorlage: ESPN")
+    .replace("ℹ️ Tor: OpenLigaDB • Vorlage nicht bestätigt",
+      "ℹ️ Tor: OpenLigaDB • Vorlage: ESPN");
+  return { embed: { ...previousEmbed, description: revised }, assist: action.assist };
 }
 
 async function ownershipWithTimeout() {
@@ -642,7 +680,9 @@ function buildPost(event, action, ownership, managerMap, { degraded = false } = 
           action.assist ? `🎯 Vorlage: **${escapeDiscord(action.assist)}**${assistTag.text}` : null,
           flags.length ? `ℹ️ ${flags.join(" • ")}` : null,
           ownershipWarning,
-          action.source === "OpenLigaDB" ? "ℹ️ Quelle: OpenLigaDB (Ersatzquelle, ohne bestätigte Vorlagen)" : null,
+          action.source === "OpenLigaDB"
+            ? (action.assist ? "ℹ️ Tor: OpenLigaDB • Vorlage: ESPN" : "ℹ️ Tor: OpenLigaDB • Vorlage nicht bestätigt")
+            : null,
           "",
           `**${escapeDiscord(match.home.name)} ${action.score} ${escapeDiscord(match.away.name)}**`,
           `⏱️ **${action.minute}. Minute**`,
@@ -727,13 +767,16 @@ async function processGuild(guild) {
         pendingInjuries: new Map(),
         // Original messages are edited if the Kickbase owner index recovers.
         pendingOwnershipEdits: new Map(),
+        goalMessages: new Map(),
         ownershipUnavailableSince: null,
       };
       states.set(guild.id, state);
     }
 
     if (!state.hydrated) {
-      state.seen = await hydrate(channel, guild.client.user?.id);
+      const recovered = await hydrate(channel, guild.client.user?.id);
+      state.seen = recovered.seen;
+      state.goalMessages = recovered.goalMessages;
       state.hydrated = true;
       console.log(`⚽ Bundesliga V5 recovery: ${state.seen.size} marker(s)`);
     }
@@ -759,6 +802,7 @@ async function processGuild(guild) {
     let espnParsedGoals = 0;
     let espnSummaryFailures = 0;
     let scoreboardGoalCount = 0;
+    const espnVerifiedAssists = new Map();
 
     for (const event of games) {
       const eventId = String(event?.id || "").trim();
@@ -782,6 +826,13 @@ async function processGuild(guild) {
 
       const current = actions(summary, event);
       espnParsedGoals += current.filter(action => action.kind === "goal").length;
+      // Use a score-and-club-specific identity across providers. A late ESPN
+      // assist can enrich an earlier OpenLigaDB goal without duplicates.
+      for (const action of current) {
+        if (action.kind !== "goal" || action.ownGoal || !action.assist) continue;
+        const semantic = semanticActionKey(event, action);
+        if (semantic) espnVerifiedAssists.set(semantic, { event, action });
+      }
       const firstObservation = !state.initializedEvents.has(eventId);
       state.initializedEvents.add(eventId);
 
@@ -853,6 +904,8 @@ async function processGuild(guild) {
         for (const { event, action } of fromOpenLiga) {
           const semantic = semanticActionKey(event, action);
           if (state.seen.has(action.key) || (semantic && state.seen.has(semantic))) continue;
+          const verifiedAssist = semantic ? espnVerifiedAssists.get(semantic)?.action?.assist : null;
+          if (!action.ownGoal && verifiedAssist) action.assist = verifiedAssist;
           ready.push({ event, action });
           added++;
         }
@@ -867,12 +920,41 @@ async function processGuild(guild) {
       }
     }
 
-    if (!ready.length && !state.pendingOwnershipEdits.size) return;
+    const assistCorrections = [...espnVerifiedAssists.entries()].filter(([semantic, value]) => {
+      const posted = state.goalMessages.get(semantic);
+      return posted?.messageId && !posted.hasAssist && value.action.assist;
+    });
+
+    if (!ready.length && !state.pendingOwnershipEdits.size && !assistCorrections.length) return;
 
     const [ownership, managerMap] = await Promise.all([
       ownershipWithTimeout(),
       discordManagerMap(guild),
     ]);
+
+    // Populate verified late assists in existing OpenLigaDB posts. No new
+    // message or notification ping; preserve the original goal footer and ID.
+    for (const [semantic, confirmed] of assistCorrections) {
+      const posted = state.goalMessages.get(semantic);
+      try {
+        const original = await channel.messages.fetch(posted.messageId);
+        const patch = addConfirmedAssistToMessage(original, confirmed.action, ownership, managerMap);
+        if (patch) {
+          await original.edit({
+            embeds: [patch.embed],
+            allowedMentions: { users: [], parse: [] },
+          });
+        }
+        // A missing patch is usually a message already enriched elsewhere.
+        // Mark only if an assist is actually present, otherwise retry later.
+        if (patch || original.embeds?.some(embed => /(?:^|\n)🎯\s*Vorlage\s*:/i.test(String(embed.description || "")))) {
+          state.goalMessages.set(semantic, { ...posted, hasAssist: true });
+        }
+        if (patch) console.log(`🎯 Bundesliga late assist added to existing goal: ${patch.assist}`);
+      } catch (error) {
+        console.warn(`⚠️ Bundesliga late assist could not be added for ${semantic}: ${error?.message || error}`);
+      }
+    }
 
     // If the original post had to go out without full Kickbase owners, edit
     // it once a complete snapshot becomes available. Do not send it again,
@@ -925,7 +1007,10 @@ async function processGuild(guild) {
       if (!sent) continue;
 
       state.seen.add(action.key);
-      if (semantic) state.seen.add(semantic);
+      if (semantic) {
+        state.seen.add(semantic);
+        state.goalMessages.set(semantic, { messageId: sent.id, hasAssist: Boolean(action.assist) });
+      }
       if (!ownership.ok) {
         state.pendingOwnershipEdits.set(action.key, {
           messageId: sent.id,
