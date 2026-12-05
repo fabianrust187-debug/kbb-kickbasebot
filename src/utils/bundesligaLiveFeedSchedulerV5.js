@@ -545,6 +545,7 @@ async function hydrate(channel, botId) {
             goalMessages.set(semantic, {
               messageId: message.id,
               hasAssist: /(?:^|\n)🎯\s*Vorlage\s*:/i.test(String(embed.description || "")),
+              assist: String(embed.description || "").match(/🎯\s*Vorlage:\s*\*\*([^*]+)\*\*/i)?.[1] || null,
             });
           }
         }
@@ -948,7 +949,11 @@ async function processGuild(guild) {
         // A missing patch is usually a message already enriched elsewhere.
         // Mark only if an assist is actually present, otherwise retry later.
         if (patch || original.embeds?.some(embed => /(?:^|\n)🎯\s*Vorlage\s*:/i.test(String(embed.description || "")))) {
-          state.goalMessages.set(semantic, { ...posted, hasAssist: true });
+          state.goalMessages.set(semantic, {
+            ...posted,
+            hasAssist: true,
+            assist: patch?.assist || posted.assist || null,
+          });
         }
         if (patch) console.log(`🎯 Bundesliga late assist added to existing goal: ${patch.assist}`);
       } catch (error) {
@@ -963,8 +968,24 @@ async function processGuild(guild) {
       for (const [key, pending] of state.pendingOwnershipEdits) {
         try {
           const original = await channel.messages.fetch(pending.messageId);
-          const corrected = buildPost(pending.event, pending.action, ownership, managerMap);
-          await original.edit({ embeds: [corrected.embed] });
+          const semantic = semanticActionKey(pending.event, pending.action);
+          const remembered = semantic ? state.goalMessages.get(semantic) : null;
+          const verifiedAssist = semantic ? espnVerifiedAssists.get(semantic)?.action?.assist : null;
+          const actionWithAssist = {
+            ...pending.action,
+            assist: pending.action.ownGoal
+              ? null
+              : verifiedAssist || remembered?.assist || pending.action.assist || null,
+          };
+          const corrected = buildPost(pending.event, actionWithAssist, ownership, managerMap);
+          await original.edit({ embeds: [corrected.embed], allowedMentions: { users: [], parse: [] } });
+          if (semantic && actionWithAssist.assist) {
+            state.goalMessages.set(semantic, {
+              ...(remembered || { messageId: pending.messageId }),
+              hasAssist: true,
+              assist: actionWithAssist.assist,
+            });
+          }
           state.pendingOwnershipEdits.delete(key);
           console.log(`👤 Bundesliga V5 owner details refreshed: ${pending.action.playerName}`);
         } catch (error) {
@@ -1009,7 +1030,11 @@ async function processGuild(guild) {
       state.seen.add(action.key);
       if (semantic) {
         state.seen.add(semantic);
-        state.goalMessages.set(semantic, { messageId: sent.id, hasAssist: Boolean(action.assist) });
+        state.goalMessages.set(semantic, {
+          messageId: sent.id,
+          hasAssist: Boolean(action.assist),
+          assist: action.assist || null,
+        });
       }
       if (!ownership.ok) {
         state.pendingOwnershipEdits.set(action.key, {
