@@ -757,6 +757,8 @@ async function processGuild(guild) {
     }
     const ready = [];
     let espnParsedGoals = 0;
+    let espnSummaryFailures = 0;
+    let scoreboardGoalCount = 0;
 
     for (const event of games) {
       const eventId = String(event?.id || "").trim();
@@ -765,8 +767,13 @@ async function processGuild(guild) {
       // mid-match or was offline, missing events can be recovered once without
       // relying on having initialized this particular process earlier.
       if (!isLive(event) && !isCompleted(event)) continue;
+      for (const competitor of competition(event)?.competitors || []) {
+        const reportedScore = Number(competitor?.score);
+        if (Number.isInteger(reportedScore) && reportedScore > 0) scoreboardGoalCount += reportedScore;
+      }
 
       const summary = await fetchJson(summaryUrl(eventId)).catch(error => {
+        espnSummaryFailures++;
         console.warn(`⚠️ Bundesliga V5 summary ${eventId} unavailable; using scoreboard match details where available: ${error?.message || error}`);
         // The ESPN scoreboard embeds match event details on some games.
         // Do not drop the entire match just because /summary is unavailable.
@@ -839,7 +846,7 @@ async function processGuild(guild) {
     // When ESPN fails to provide any goal events for a Bundesliga matchday,
     // use OpenLigaDB as a second, free and keyless source. Its independent
     // event IDs are cross-deduplicated by match + incremental score.
-    if (espnParsedGoals === 0) {
+    if (!games.length || espnSummaryFailures > 0 || espnParsedGoals < scoreboardGoalCount) {
       try {
         const fromOpenLiga = await fetchOpenLigaDbGoals(berlinDate(), fetchJson);
         let added = 0;
@@ -850,7 +857,7 @@ async function processGuild(guild) {
           added++;
         }
         if (added) {
-          console.warn(`🏟️ Bundesliga V5 OpenLigaDB fallback: ${added} missing goal(s), ESPN games=${games.length}`);
+          console.warn(`🏟️ Bundesliga V5 OpenLigaDB fallback: ${added} missing goal(s), ESPN games=${games.length}, ESPN goals=${espnParsedGoals}/${scoreboardGoalCount}, summaryErrors=${espnSummaryFailures}`);
         }
         state.lastFallbackGoals = fromOpenLiga.length;
         state.lastFallbackError = null;
