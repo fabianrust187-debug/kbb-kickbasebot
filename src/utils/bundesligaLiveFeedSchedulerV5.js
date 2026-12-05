@@ -1,5 +1,9 @@
 import crypto from "crypto";
 import { advanceBundesligaGoalScore } from "./bundesligaGoalScore.js";
+import {
+  fetchOpenLigaDbGoals,
+  semanticGoalKey,
+} from "./openLigaDbFallback.js";
 import { buildKbbEmbed } from "./embeds.js";
 import { getManagers } from "./managerStore.js";
 import {
@@ -22,6 +26,7 @@ const GOAL_SETTLE_MS = Math.max(15_000, Number(process.env.KBB_GOAL_SETTLE_MS ||
 const INJURY_SETTLE_MS = Math.max(10_000, Number(process.env.KBB_INJURY_SETTLE_MS || 20_000));
 const MARKER = "KBBLIVE5:";
 const OLD_MARKERS = ["KBBLIVE4:", "KBBLIVE3:", "KBBLIVE2:", "KBBLIVE:", "KBBGOAL:"];
+const SEMANTIC_MARKER = "KBBGOALSEM:";
 const RED_POINTS = -75;
 const YELLOW_RED_POINTS = -50;
 const HISTORY_SCAN_LIMIT = 100;
@@ -529,6 +534,8 @@ async function hydrate(channel, botId) {
       if (message.author?.id !== botId) continue;
       for (const embed of message.embeds || []) {
         const footer = String(embed?.footer?.text || "");
+        const semanticPosition = footer.indexOf(SEMANTIC_MARKER);
+        if (semanticPosition >= 0) seen.add(footer.slice(semanticPosition).trim().split(/\s+/)[0]);
         for (const prefix of [MARKER, ...OLD_MARKERS]) {
           const pos = footer.indexOf(prefix);
           if (pos < 0) continue;
@@ -601,6 +608,12 @@ function ownerTag(playerOwner, managerMap) {
     : { text: ` (**${escapeDiscord(playerOwner.managerName)}**)`, userId: null };
 }
 
+function semanticActionKey(event, action) {
+  if (action.kind !== "goal") return null;
+  const match = teams(event);
+  return semanticGoalKey(berlinDate(), match.home.name, match.away.name, action.score);
+}
+
 function buildPost(event, action, ownership, managerMap, { degraded = false } = {}) {
   const match = teams(event);
   const playerOwner = findOwnerInOwnershipSnapshot(action.playerName, ownership);
@@ -629,11 +642,12 @@ function buildPost(event, action, ownership, managerMap, { degraded = false } = 
           action.assist ? `🎯 Vorlage: **${escapeDiscord(action.assist)}**${assistTag.text}` : null,
           flags.length ? `ℹ️ ${flags.join(" • ")}` : null,
           ownershipWarning,
+          action.source === "OpenLigaDB" ? "ℹ️ Quelle: OpenLigaDB (Ersatzquelle, ohne bestätigte Vorlagen)" : null,
           "",
           `**${escapeDiscord(match.home.name)} ${action.score} ${escapeDiscord(match.away.name)}**`,
           `⏱️ **${action.minute}. Minute**`,
         ].filter(Boolean).join("\n"),
-        footer: `187 KICKBASEBANDE • LIVE • ${MARKER}${action.key}`,
+        footer: `187 KICKBASEBANDE • LIVE • ${MARKER}${action.key}${semanticActionKey(event, action) ? ` • ${semanticActionKey(event, action)}` : ""}`,
       }),
       mentions: [...new Set([tag.userId, assistTag.userId].filter(Boolean))],
       playerOwner,
@@ -724,9 +738,16 @@ async function processGuild(guild) {
       console.log(`⚽ Bundesliga V5 recovery: ${state.seen.size} marker(s)`);
     }
 
-    const board = await fetchJson(scoreboardUrl());
+    let board;
+    try {
+      board = await fetchJson(scoreboardUrl());
+      state.lastPollError = null;
+    } catch (error) {
+      // ESPN network outages are not a reason to suppress all Bundesliga goals.
+      state.lastPollError = `ESPN: ${error?.message || error}`;
+      console.warn(`⚠️ Bundesliga V5 ESPN scoreboard unavailable, checking OpenLigaDB: ${error?.message || error}`);
+    }
     state.lastPollTime = new Date().toISOString();
-    state.lastPollError = null;
     const games = Array.isArray(board?.events) ? board.events : [];
     if (!state.lastHeartbeatAt || Date.now() - state.lastHeartbeatAt >= 5 * 60_000) {
       state.lastHeartbeatAt = Date.now();
@@ -735,6 +756,7 @@ async function processGuild(guild) {
       console.log(`🏟️ Bundesliga V5 poll: date=${berlinDate()}, games=${games.length}, live=${liveCount}, completed=${completedCount}, pendingOwnerEdits=${state.pendingOwnershipEdits.size}`);
     }
     const ready = [];
+    let espnParsedGoals = 0;
 
     for (const event of games) {
       const eventId = String(event?.id || "").trim();
@@ -752,6 +774,7 @@ async function processGuild(guild) {
       });
 
       const current = actions(summary, event);
+      espnParsedGoals += current.filter(action => action.kind === "goal").length;
       const firstObservation = !state.initializedEvents.has(eventId);
       state.initializedEvents.add(eventId);
 
@@ -761,7 +784,8 @@ async function processGuild(guild) {
       }
 
       for (const action of current) {
-        if (state.seen.has(action.key)) {
+        const semantic = semanticActionKey(event, action);
+        if (state.seen.has(action.key) || (semantic && state.seen.has(semantic))) {
           state.pendingGoals.delete(action.key);
           state.pendingInjuries.delete(action.key);
           continue;
@@ -812,6 +836,30 @@ async function processGuild(guild) {
       }
     }
 
+    // When ESPN fails to provide any goal events for a Bundesliga matchday,
+    // use OpenLigaDB as a second, free and keyless source. Its independent
+    // event IDs are cross-deduplicated by match + incremental score.
+    if (espnParsedGoals === 0) {
+      try {
+        const fromOpenLiga = await fetchOpenLigaDbGoals(berlinDate(), fetchJson);
+        let added = 0;
+        for (const { event, action } of fromOpenLiga) {
+          const semantic = semanticActionKey(event, action);
+          if (state.seen.has(action.key) || (semantic && state.seen.has(semantic))) continue;
+          ready.push({ event, action });
+          added++;
+        }
+        if (added) {
+          console.warn(`🏟️ Bundesliga V5 OpenLigaDB fallback: ${added} missing goal(s), ESPN games=${games.length}`);
+        }
+        state.lastFallbackGoals = fromOpenLiga.length;
+        state.lastFallbackError = null;
+      } catch (error) {
+        state.lastFallbackError = error?.message || String(error);
+        console.warn(`⚠️ Bundesliga V5 OpenLigaDB fallback unavailable: ${state.lastFallbackError}`);
+      }
+    }
+
     if (!ready.length && !state.pendingOwnershipEdits.size) return;
 
     const [ownership, managerMap] = await Promise.all([
@@ -856,7 +904,8 @@ async function processGuild(guild) {
 
     ready.sort((a, b) => a.action.sort - b.action.sort);
     for (const { event, action } of ready) {
-      if (state.seen.has(action.key)) continue;
+      const semantic = semanticActionKey(event, action);
+      if (state.seen.has(action.key) || (semantic && state.seen.has(semantic))) continue;
 
       const post = buildPost(event, action, effectiveOwnership, managerMap, { degraded: !ownership.ok });
       const sent = await channel.send({
@@ -869,6 +918,7 @@ async function processGuild(guild) {
       if (!sent) continue;
 
       state.seen.add(action.key);
+      if (semantic) state.seen.add(semantic);
       if (!ownership.ok) {
         state.pendingOwnershipEdits.set(action.key, {
           messageId: sent.id,
@@ -915,6 +965,8 @@ export async function diagnoseBundesligaLiveFeed(guildId = null) {
     parsedActions: 0,
     parsedGoals: 0,
     matchSummariesFailed: 0,
+    openLigaDbFallbackGoals: state?.lastFallbackGoals ?? null,
+    openLigaDbFallbackError: state?.lastFallbackError || null,
     seenEvents: state?.seen.size || 0,
     pendingGoals: state?.pendingGoals.size || 0,
     pendingInjuries: state?.pendingInjuries.size || 0,
