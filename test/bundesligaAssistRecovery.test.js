@@ -101,7 +101,8 @@ function setup() {
       update() { return this; },
       digest: () => "abcdef0123456789abcdef0123456789abcdef",
     }) },
-    buildKbbEmbed: x => x,
+    // Discord embeds expose footer.text, not a bare footer string.
+    buildKbbEmbed: x => ({ ...x, footer: { text: x.footer } }),
     getManagers: () => [{ userId: managerId, username: "bosen10" }],
     findOwnerInOwnershipSnapshot: player => player === "Paul Vorlagenmann" ? { managerName: "bosen10" } : null,
     getReliableKickbaseOwnership: async () => ownersAvailable
