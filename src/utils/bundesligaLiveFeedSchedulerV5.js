@@ -725,6 +725,8 @@ async function processGuild(guild) {
     }
 
     const board = await fetchJson(scoreboardUrl());
+    state.lastPollTime = new Date().toISOString();
+    state.lastPollError = null;
     const games = Array.isArray(board?.events) ? board.events : [];
     if (!state.lastHeartbeatAt || Date.now() - state.lastHeartbeatAt >= 5 * 60_000) {
       state.lastHeartbeatAt = Date.now();
@@ -743,10 +745,11 @@ async function processGuild(guild) {
       if (!isLive(event) && !isCompleted(event)) continue;
 
       const summary = await fetchJson(summaryUrl(eventId)).catch(error => {
-        console.warn(`⚠️ Bundesliga V5 summary ${eventId}: ${error?.message || error}`);
-        return null;
+        console.warn(`⚠️ Bundesliga V5 summary ${eventId} unavailable; using scoreboard match details where available: ${error?.message || error}`);
+        // The ESPN scoreboard embeds match event details on some games.
+        // Do not drop the entire match just because /summary is unavailable.
+        return {};
       });
-      if (!summary) continue;
 
       const current = actions(summary, event);
       const firstObservation = !state.initializedEvents.has(eventId);
@@ -886,10 +889,89 @@ async function processGuild(guild) {
       ].filter(Boolean).join(" "));
     }
   } catch (error) {
+    const state = states.get(guild.id);
+    if (state) state.lastPollError = `${error?.message || error}`;
     console.error(`❌ Bundesliga V5 poll failed for ${guild.id}:`, error?.message || error);
   } finally {
     runningGuilds.delete(guild.id);
   }
+}
+
+/**
+ * Read-only live diagnosis used by /kbb liveticker-status.
+ * The command never posts events and only reports counts/status, so an admin
+ * can differentiate ESPN API failures, missing event details, queued actions,
+ * and Kickbase ownership restrictions.
+ */
+export async function diagnoseBundesligaLiveFeed(guildId = null) {
+  const state = guildId ? states.get(guildId) : null;
+  const report = {
+    date: berlinDate(),
+    channelId: CHANNEL_ID,
+    todayGames: 0,
+    eligibleGames: 0,
+    liveGames: 0,
+    completedGames: 0,
+    parsedActions: 0,
+    parsedGoals: 0,
+    matchSummariesFailed: 0,
+    seenEvents: state?.seen.size || 0,
+    pendingGoals: state?.pendingGoals.size || 0,
+    pendingInjuries: state?.pendingInjuries.size || 0,
+    pendingOwnerEdits: state?.pendingOwnershipEdits.size || 0,
+    lastPollTime: state?.lastPollTime || null,
+    lastPollError: state?.lastPollError || null,
+    matches: [],
+    errors: [],
+  };
+
+  let board;
+  try {
+    board = await fetchJson(scoreboardUrl());
+  } catch (error) {
+    report.errors.push(`ESPN scoreboard: ${error?.message || error}`);
+    return report;
+  }
+
+  const games = Array.isArray(board?.events) ? board.events : [];
+  report.todayGames = games.length;
+  for (const event of games.slice(0, 15)) {
+    const eventId = String(event?.id || "");
+    const eligible = isLive(event) || isCompleted(event);
+    const match = teams(event);
+    const status = event?.status?.type || {};
+    const item = {
+      id: eventId,
+      teams: `${match.home.name} – ${match.away.name}`,
+      state: String(status.name || status.state || status.description || "unknown"),
+      eligible,
+      goalEvents: 0,
+      totalEvents: 0,
+      summaryOk: null,
+    };
+    if (isLive(event)) report.liveGames++;
+    if (isCompleted(event)) report.completedGames++;
+    if (eligible && eventId) {
+      report.eligibleGames++;
+      let summary;
+      try {
+        summary = await fetchJson(summaryUrl(eventId));
+        item.summaryOk = true;
+      } catch (error) {
+        report.matchSummariesFailed++;
+        item.summaryOk = false;
+        report.errors.push(`ESPN match ${eventId}: ${error?.message || error}`);
+        summary = {};
+      }
+      const parsed = actions(summary, event);
+      item.totalEvents = parsed.length;
+      item.goalEvents = parsed.filter(action => action.kind === "goal").length;
+      report.parsedActions += item.totalEvents;
+      report.parsedGoals += item.goalEvents;
+    }
+    report.matches.push(item);
+  }
+  return report;
 }
 
 export function startBundesligaLiveFeedSchedulerV5(client) {
