@@ -424,21 +424,34 @@ async function checkDeadline(guild, now = new Date()) {
 }
 
 async function hasRegularStartMarker(channel, fridayDateKey, botId) {
-  if (!channel?.messages?.fetch) return false;
-  const recent = await channel.messages.fetch({ limit: 100 }).catch(() => null);
-  // A Discord read failure is NOT evidence that no start marker exists:
-  // blindly resetting here could discard genuine current submissions.
-  if (!recent) return null;
-
-  return [...recent.values()].some(message => {
-    if (message.author?.id !== botId) return false;
-    if (!String(message.content || "").includes("Neue Top-5-Runde gestartet")) return false;
-    const created = berlinParts(message.createdAt || new Date(message.createdTimestamp));
-    // A catch-up start on Saturday/Sunday/Monday belongs to the SAME
-    // Friday window. Counting Friday-only markers caused endless resets
-    // on every scheduler tick after a late recovery.
-    return localMinuteKey(created) >= `${fridayDateKey}T20:00`;
-  });
+  if (!channel?.messages?.fetch) return null;
+  let before;
+  const start = `${fridayDateKey}T20:00`;
+  // Scan multiple pages because the Friday marker may be pushed outside
+  // Discord's newest 100 messages by submissions or bot status posts.
+  for (let page = 0; page < 5; page++) {
+    const batch = await channel.messages.fetch({
+      limit: 100,
+      ...(before ? { before } : {}),
+    }).catch(() => null);
+    if (!batch) return null; // never equate a Discord error with no start
+    if (!batch.size) return false;
+    const messages = [...batch.values()].sort((a, b) => b.createdTimestamp - a.createdTimestamp);
+    for (const message of messages) {
+      if (message.author?.id !== botId) continue;
+      if (!String(message.content || "").includes("Neue Top-5-Runde gestartet")) continue;
+      const created = berlinParts(message.createdAt || new Date(message.createdTimestamp));
+      if (localMinuteKey(created) >= start) return true;
+    }
+    const oldest = messages[messages.length - 1];
+    if (!oldest?.id) return false;
+    const oldestTime = berlinParts(oldest.createdAt || new Date(oldest.createdTimestamp));
+    if (localMinuteKey(oldestTime) < start || batch.size < 100) return false;
+    before = oldest.id;
+  }
+  // With an exceptionally busy channel, do not reset based on absence in
+  // a truncated scan. Request operator confirmation instead.
+  return null;
 }
 
 // The activeRound.createdAt field is NOT sufficient proof of a new round.
