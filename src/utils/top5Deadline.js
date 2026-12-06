@@ -426,7 +426,9 @@ async function checkDeadline(guild, now = new Date()) {
 async function hasRegularStartMarker(channel, fridayDateKey, botId) {
   if (!channel?.messages?.fetch) return false;
   const recent = await channel.messages.fetch({ limit: 100 }).catch(() => null);
-  if (!recent) return false;
+  // A Discord read failure is NOT evidence that no start marker exists:
+  // blindly resetting here could discard genuine current submissions.
+  if (!recent) return null;
 
   return [...recent.values()].some(message => {
     if (message.author?.id !== botId) return false;
@@ -436,37 +438,111 @@ async function hasRegularStartMarker(channel, fridayDateKey, botId) {
   });
 }
 
-async function checkRegularRoundStart(guild, now = new Date()) {
+// The activeRound.createdAt field is NOT sufficient proof of a new round.
+// After ephemeral hosting restarts, recovery may synthesize a fresh round
+// containing old submissions dated before the Friday window.
+export function isCurrentTop5WindowRound(round, fridayDateKey) {
+  if (!round) return false;
+  const start = `${fridayDateKey}T20:00`;
+  const created = new Date(round.createdAt || 0);
+  if (!Number.isFinite(created.getTime()) || localMinuteKey(berlinParts(created)) < start) {
+    return false;
+  }
+  const submissions = Object.values(round.submissions || {});
+  const exemptions = Object.values(round.exemptions || {});
+  const activity = [
+    ...submissions.map(entry => entry.createdAt),
+    ...exemptions.map(entry => entry.exemptedAt),
+  ].filter(Boolean);
+  if (!activity.length) return false; // no durable evidence of a current round
+  return activity.some(time => {
+    const date = new Date(time);
+    return Number.isFinite(date.getTime()) && localMinuteKey(berlinParts(date)) >= start;
+  });
+}
+
+export async function checkRegularRoundStart(guild, now = new Date()) {
   const parts = berlinParts(now);
   const friday = currentRegularWindowFriday(parts);
-  if (!friday) return;
+  if (!friday) return { ok: true, skipped: true, reason: "outside-window" };
 
   const fridayDateKey = localDateKey(friday);
   const settings = getGuildSettings(guild.id);
-  if (settings.lastTop5FridayStartKey === fridayDateKey
-    || settings.lastTop5FridaySkipKey === fridayDateKey) return;
-
   const channelId = settings.top5ChannelId || DEFAULT_TOP5_CHANNEL_ID;
   const channel = await guild.channels.fetch(channelId).catch(() => null);
-  if (!channel?.isTextBased?.()) return;
-
-  if (await hasRegularStartMarker(channel, fridayDateKey, guild.client.user?.id)) {
-    setGuildSettings(guild.id, { lastTop5FridayStartKey: fridayDateKey });
-    return;
+  if (!channel?.isTextBased?.() || !channel.messages?.fetch) {
+    return { ok: false, error: "Top-5-Kanal nicht erreichbar." };
   }
 
+  // Durable Discord markers and local saved state must agree; an old
+  // lastTop5FridayStartKey alone never means the current round exists.
+  const marker = await hasRegularStartMarker(channel, fridayDateKey, guild.client.user?.id);
+  if (marker === null) {
+    return { ok: false, error: "Rundenstart konnte wegen Discord-Lesefehler nicht sicher geprüft werden." };
+  }
+  const round = getTop5Round(guild.id);
+  const localIsCurrent = isCurrentTop5WindowRound(round, fridayDateKey);
+
+  if (marker) {
+    if (!localIsCurrent && round && (
+      round.closedAt || Object.keys(round.submissions || {}).length
+      || Object.keys(round.exemptions || {}).length
+    )) {
+      // A genuine current Friday marker exists, but local state still
+      // contains older submissions. Archive it once and restore only the
+      // entries after the latest Discord round-start marker.
+      const reset = resetTop5Round(guild.id, guild.client.user);
+      if (!reset.ok) return reset;
+      const recovered = await recoverKbbStateFromDiscord(guild, {
+        channelId,
+        target: DEFAULT_TARGET,
+      });
+      if (!recovered.ok) return { ok: false, error: recovered.error || "Abgaben konnten nicht wiederhergestellt werden." };
+    }
+    const current = getTop5Round(guild.id);
+    if (!current?.closedAt) {
+      const button = await ensureTop5SubmitButton(guild, { channelId });
+      if (!button.ok) return { ok: false, error: button.error };
+    }
+    setGuildSettings(guild.id, {
+      lastTop5FridayStartKey: fridayDateKey,
+      lastTop5FridayStartAt: settings.lastTop5FridayStartAt || now.toISOString(),
+    });
+    return { ok: true, skipped: true, reason: "existing-start-recovered" };
+  }
+
+  if (localIsCurrent && !round.closedAt) {
+    // The local round contains genuine post-Friday activity but its marker
+    // was deleted or could not be posted. Preserve all submissions and repair
+    // only the missing marker and button.
+    const markerMessage = await postRoundStartMarker(channel);
+    if (!markerMessage) return { ok: false, error: "Fehlende Startmeldung konnte nicht nachgetragen werden." };
+    const button = await ensureTop5SubmitButton(guild, { channelId });
+    if (!button.ok) return { ok: false, error: button.error };
+    setGuildSettings(guild.id, {
+      lastTop5FridayStartKey: fridayDateKey,
+      lastTop5FridayStartAt: now.toISOString(),
+    });
+    return { ok: true, recoveredStartMarker: true };
+  }
+
+  // A stale local completed round (13/13 from last Tuesday) must be reset
+  // for the next confirmed matchday even when rebuilt on Saturday/Sunday.
+  // Never count last week's submissions as evidence for this Friday.
+  if (settings.lastTop5FridaySkipKey === fridayDateKey
+    && settings.lastTop5FridaySkipReason === "international-break") {
+    return { ok: true, skipped: true, reason: "confirmed-international-break" };
+  }
   const started = await startTop5Round(guild, guild.client.user, {
     source: "scheduled",
     channelId,
+    now,
   });
 
   if (!started.ok) {
     console.warn(`⚠️ Friday Top-5 start failed for ${guild.id}: ${started.error}`);
-    return;
+    return started;
   }
-
-  // A confirmed international break is not a started round. Do not store
-  // its Friday under lastTop5FridayStartKey or create a new deadline.
   if (started.skipped) {
     if (started.reason === "international-break") {
       setGuildSettings(guild.id, {
@@ -474,14 +550,15 @@ async function checkRegularRoundStart(guild, now = new Date()) {
         lastTop5FridaySkipReason: "international-break",
       });
     }
-    return;
+    return started;
   }
 
   setGuildSettings(guild.id, {
     lastTop5FridayStartKey: fridayDateKey,
-    lastTop5FridayStartAt: new Date().toISOString(),
+    lastTop5FridayStartAt: now.toISOString(),
   });
   console.log(`✅ Top-5 round started for ${guild.name} (${guild.id}) — Friday window ${fridayDateKey}`);
+  return { ok: true, started: true, fridayDateKey };
 }
 
 async function cleanupOutsideRegularWindow(guild, now = new Date()) {
