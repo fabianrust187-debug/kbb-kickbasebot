@@ -5,7 +5,7 @@ import { resetTop5Round } from "./top5Store.js";
 
 const DEFAULT_TOP5_CHANNEL_ID = process.env.TOP5_CHANNEL_ID || "1522249357179617331";
 
-export async function startTop5Round(guild, actor = null, { source = "manual", channelId = null } = {}) {
+export async function startTop5Round(guild, actor = null, { source = "manual", channelId = null, now = new Date() } = {}) {
   const settings = getGuildSettings(guild.id);
   const resolvedChannelId = channelId || settings.top5ChannelId || DEFAULT_TOP5_CHANNEL_ID;
   const channel = await guild.channels.fetch(resolvedChannelId).catch(() => null);
@@ -15,7 +15,7 @@ export async function startTop5Round(guild, actor = null, { source = "manual", c
   }
 
   if (source === "scheduled") {
-    const gate = await shouldStartScheduledTop5Round();
+    const gate = await shouldStartScheduledTop5Round(now);
     if (!gate.ok) {
       return {
         ok: false,
