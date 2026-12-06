@@ -10,6 +10,10 @@ const ERROR_CACHE_TTL_MS = 10 * 60_000;
 const VERIFIED_FRIDAY_WINDOWS = new Map([
   ["2026-11-13", { shouldStart: false, fixtureCount: 0, reason: "international-break" }],
   ["2026-11-20", { shouldStart: true, fixtureCount: 9, reason: "official-bundesliga-matchday-10" }],
+  // Official DFB/DFL calendars: BL matchdays 12 and 13 are Dec 4–6 and
+  // Dec 11–13, 2026. Preserve these windows when ESPN is unavailable.
+  ["2026-12-04", { shouldStart: true, fixtureCount: 9, reason: "official-bundesliga-matchday-12" }],
+  ["2026-12-11", { shouldStart: true, fixtureCount: 9, reason: "official-bundesliga-matchday-13" }],
 ]);
 
 const cache = new Map();
@@ -80,6 +84,43 @@ function currentWindowFriday(parts) {
   return addDays(parts, -daysBack);
 }
 
+function openLigaDbSeason(date) {
+  return date.month >= 7 ? date.year : date.year - 1;
+}
+
+// Independent free fixture provider. An empty ESPN response must never be
+// interpreted as a confirmed international break.
+async function fetchOpenLigaDbWindow(friday) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
+  try {
+    const season = openLigaDbSeason(friday);
+    const response = await fetch(`https://api.openligadb.de/getmatchdata/bl1/${season}`, {
+      signal: controller.signal,
+      headers: { Accept: "application/json" },
+    });
+    if (!response.ok) throw new Error(`OpenLigaDB HTTP ${response.status}`);
+    const data = await response.json();
+    if (!Array.isArray(data)) throw new Error("OpenLigaDB invalid fixtures");
+    const fridayKey = dateKey(friday);
+    const sundayKey = dateKey(addDays(friday, 2));
+    return data.filter(match => {
+      // Local German match times are supplied with matchDateTime.
+      // UTC fallback is only used when the local field is unavailable.
+      let key = String(match?.matchDateTime || "").slice(0, 10);
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(key) && match?.matchDateTimeUTC) {
+        key = new Intl.DateTimeFormat("sv-SE", {
+          timeZone: TIME_ZONE, year: "numeric", month: "2-digit", day: "2-digit",
+        }).format(new Date(match.matchDateTimeUTC));
+      }
+      return key >= fridayKey && key <= sundayKey
+        && Boolean(match?.team1?.teamName && match?.team2?.teamName);
+    }).length;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 async function fetchScoreboard(parts) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), TIMEOUT_MS);
@@ -129,9 +170,28 @@ export async function shouldStartScheduledTop5Round(now = new Date()) {
     }
   }
 
+  // ESPN sometimes replies with HTTP 200 but 0 events, or all weekend
+  // requests fail. Verify against OpenLigaDB before classifying a weekend.
+  let fallbackFixtures = null;
+  if (fixtureCount === 0) {
+    try {
+      fallbackFixtures = await fetchOpenLigaDbWindow(friday);
+    } catch (error) {
+      errors.push(`OpenLigaDB: ${error?.message || error}`);
+    }
+  }
+
   let result;
   let ttl = CACHE_TTL_MS;
-  if (successfulRequests === 0) {
+  if (fixtureCount > 0 || fallbackFixtures > 0) {
+    result = {
+      ok: true,
+      shouldStart: true,
+      fridayKey,
+      fixtureCount: fixtureCount || fallbackFixtures,
+      reason: fixtureCount ? "bundesliga-matchday" : "bundesliga-matchday-openligadb",
+    };
+  } else if (successfulRequests === 0 && fallbackFixtures === null) {
     result = {
       ok: false,
       shouldStart: false,
@@ -139,21 +199,23 @@ export async function shouldStartScheduledTop5Round(now = new Date()) {
       error: `Bundesliga-Spielplan konnte nicht geprüft werden (${errors.join("; ")}).`,
     };
     ttl = ERROR_CACHE_TTL_MS;
-  } else if (fixtureCount === 0) {
+  } else if (fallbackFixtures === null) {
+    // ESPN alone cannot verify a no-matchday: never silently record an
+    // international break based on incomplete information.
+    result = {
+      ok: false,
+      shouldStart: false,
+      fridayKey,
+      error: `Spieltag nicht sicher überprüfbar: ESPN=0, OpenLigaDB fehlgeschlagen (${errors.join("; ")})`,
+    };
+    ttl = ERROR_CACHE_TTL_MS;
+  } else {
     result = {
       ok: true,
       shouldStart: false,
       fridayKey,
       fixtureCount: 0,
-      reason: "no-bundesliga-fixtures",
-    };
-  } else {
-    result = {
-      ok: true,
-      shouldStart: true,
-      fridayKey,
-      fixtureCount,
-      reason: "bundesliga-matchday",
+      reason: "no-bundesliga-fixtures-confirmed",
     };
   }
 
