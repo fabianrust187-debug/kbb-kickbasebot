@@ -14,11 +14,12 @@ Zwei mögliche Ausfallpfade in der vorhandenen Logik:
 - **Alte Abgaben sicher behandeln:** Submissions aus der geschlossenen 01.12.-Runde werden nicht als neue aktuelle Abgaben gewertet. Der alte Rundenverlauf bleibt beim Reset archiviert.
 - **Idempotenz:** Ein nachgeholter Startmarker von Samstag/Sonntag wird demselben Freitagsfenster zugeordnet. Damit wird nicht jede Minute eine neue Runde gestartet.
 - **Mehrere Discord-Seiten:** Die Startmarker-Prüfung durchsucht bei Bedarf bis zu 500 Nachrichten statt nur die neuesten 100. Ist das Ergebnis nicht sicher, wird nicht automatisch zurückgesetzt.
+- **Abgeschlossene aktuelle Runde:** Wenn alle aktuellen Abgaben bereits erledigt sind, wird die Runde selbst dann nicht erneut geöffnet, wenn die Startmeldung in Discord gelöscht wurde.
 - **Discord-Fehler:** Misslingt die Abfrage bestehender Startmeldungen, wird nicht blind zurückgesetzt.
 - **Bestehende aktuelle Abgaben:** Wenn eine Runde bereits Abgaben nach Freitag 20:00 besitzt, fehlt aber nur der Marker, wird dieser zusammen mit dem Button repariert – ohne Abgaben zu löschen.
 - **Feste Liga-Größe:** 13 aktive Manager.
 - **Frist für die nachzuholende Runde:** Dienstag **08.12.2026, 22:00 Uhr** (Europe/Berlin).
-- **Test:** Vier simulierte Regressionstests bestanden (offizielle Freitagstermine trotz ESPN-Ausfall, alternative Spielplanquelle, alter Abschluss + idempotenter Nachholstart, Erhalt bereits eingetragener aktueller Abgaben).
+- **Test:** Sechs simulierte Regressionstests bestanden (offizielle Freitagstermine trotz ESPN-Ausfall, alternative Spielplanquelle, alter Abschluss + idempotenter Nachholstart, Erhalt bereits eingetragener aktueller Abgaben).
 
 ## Bereitstellung
 GitHub-main aktualisiert. Discloud **Rebuild/Restart** erforderlich; eine tatsächliche Discord-Liveabnahme war ohne direkten Hosting-Zugriff nicht möglich.
