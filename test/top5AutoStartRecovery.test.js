@@ -186,3 +186,41 @@ test("a real current submission is preserved if its start marker is missing", as
   assert.equal(fixture.messages.size, 1);
   assert.equal(fixture.buttons(), 1);
 });
+
+
+test("a completed current-week round is never reopened if its Discord marker vanished", async () => {
+  const fixture = createFixture();
+  const current = {
+    id: "completed-current", createdAt: fixture.now.toISOString(),
+    closedAt: fixture.now.toISOString(),
+    submissions: {
+      manager1: { userId: "manager1", createdAt: fixture.now.toISOString() },
+    },
+    exemptions: {},
+  };
+  fixture.setRound(current);
+  const result = await fixture.scheduler.checkRegularRoundStart(fixture.guild, fixture.now);
+  assert.equal(result.reason, "current-week-already-completed");
+  assert.equal(fixture.started(), 0);
+  assert.equal(fixture.round(), current);
+});
+
+test("a durable Friday marker restores stale local state without sending a second start message", async () => {
+  const fixture = createFixture();
+  const fridayMarkerTime = new Date("2026-12-04T20:05:00+01:00");
+  fixture.messages.set("friday-marker", {
+    id: "friday-marker",
+    content: "🔄 **Neue Top-5-Runde gestartet.**",
+    createdAt: fridayMarkerTime,
+    createdTimestamp: fridayMarkerTime.getTime(),
+    author: { id: "bot-id" },
+  });
+  const result = await fixture.scheduler.checkRegularRoundStart(fixture.guild, fixture.now);
+  assert.equal(result.reason, "existing-start-recovered");
+  assert.equal(fixture.resetCount(), 1);
+  assert.equal(fixture.started(), 0);
+  assert.equal(fixture.messages.size, 1);
+  await fixture.scheduler.checkRegularRoundStart(fixture.guild, fixture.now);
+  assert.equal(fixture.resetCount(), 1);
+  assert.equal(fixture.started(), 0);
+});
