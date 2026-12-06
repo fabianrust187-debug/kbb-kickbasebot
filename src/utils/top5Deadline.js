@@ -527,6 +527,17 @@ export async function checkRegularRoundStart(guild, now = new Date()) {
     return { ok: true, skipped: true, reason: "existing-start-recovered" };
   }
 
+  if (localIsCurrent && round.closedAt) {
+    // All current-week managers already finished, but the start marker was
+    // removed from Discord. Never reopen a completed round just to repair a
+    // missing marker.
+    setGuildSettings(guild.id, {
+      lastTop5FridayStartKey: fridayDateKey,
+      lastTop5FridayStartAt: settings.lastTop5FridayStartAt || now.toISOString(),
+    });
+    return { ok: true, skipped: true, reason: "current-week-already-completed" };
+  }
+
   if (localIsCurrent && !round.closedAt) {
     // The local round contains genuine post-Friday activity but its marker
     // was deleted or could not be posted. Preserve all submissions and repair
