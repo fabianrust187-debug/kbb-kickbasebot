@@ -434,7 +434,10 @@ async function hasRegularStartMarker(channel, fridayDateKey, botId) {
     if (message.author?.id !== botId) return false;
     if (!String(message.content || "").includes("Neue Top-5-Runde gestartet")) return false;
     const created = berlinParts(message.createdAt || new Date(message.createdTimestamp));
-    return localDateKey(created) === fridayDateKey && created.hour >= 20;
+    // A catch-up start on Saturday/Sunday/Monday belongs to the SAME
+    // Friday window. Counting Friday-only markers caused endless resets
+    // on every scheduler tick after a late recovery.
+    return localMinuteKey(created) >= `${fridayDateKey}T20:00`;
   });
 }
 
