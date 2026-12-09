@@ -505,10 +505,25 @@ export async function repairPublishedTop5GraceAnnouncement(guild, now = new Date
     const originalContent = String(message.content || "");
     let content = originalContent;
     const fineLine = /^• <@!?(\d{16,22})> — \*\*2\.000\.000 €\*\* \(Erstverstoß\)$/gm;
+    const candidates = [...originalContent.matchAll(fineLine)];
+    let historical = null;
     let repaired = 0;
-    for (const match of originalContent.matchAll(fineLine)) {
+    for (const match of candidates) {
       const identified = await resolveManagerAliases(guild, { userId: match[1] });
-      if (!identified.aliases.some(alias => DOCUMENTED_PREVIOUS_USERNAMES.has(alias))) continue;
+      let confirmedRepeat = identified.aliases.some(alias =>
+        DOCUMENTED_PREVIOUS_USERNAMES.has(alias));
+      if (!confirmedRepeat) {
+        // The historical moderator notice refers to the same stable Discord
+        // user ID. This works even when the member has changed username or
+        // the Discord member lookup is temporarily unavailable.
+        if (!historical) historical = await fetchMessageHistory(channel, {
+          after: Date.parse("2026-07-28T00:00:00Z"), maxPages: 12,
+        });
+        confirmedRepeat = top5HasPreviousPenalty(
+          { userId: match[1] }, historical, dateKey,
+        );
+      }
+      if (!confirmedRepeat) continue;
       content = content.replace(match[0],
         "• <@" + match[1] + "> — **3.000.000 €** (Wiederholungsverstoß)");
       repaired += 1;
@@ -520,7 +535,11 @@ export async function repairPublishedTop5GraceAnnouncement(guild, now = new Date
         allowedMentions: { parse: [] },
       });
     }
-    // A verified, already-corrected message can be left untouched.
+    // Keep retrying if a historical repeat may still need verification,
+    // instead of permanently caching an unresolved username mismatch.
+    const unresolved = candidates.length > 0 && repaired === 0
+      && !originalContent.includes("3.000.000 €** (Wiederholungsverstoß)");
+    if (unresolved) return { ok: false, error: "Vorheriger Strafverstoß nicht eindeutig nachweisbar; bitte Identität prüfen." };
     repairedAnnouncements.add(existingKey);
     return { ok: true, corrected: repaired, messageId: message.id };
   } catch (error) {
