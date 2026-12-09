@@ -302,7 +302,8 @@ export async function recoverTop5GraceSnapshotFromDiscord(interaction, deadlineK
   const entries = new Map(), exemptions = new Map();
   for (const message of active.sort((a, b) => a.createdTimestamp - b.createdTimestamp)) {
     const submission = parseTop5SubmissionMessage(message);
-    if (submission) {
+    if (submission && Date.parse(submission.createdAt) >= deadline.fridayUnix * 1000
+        && Date.parse(submission.createdAt) <= now.getTime()) {
       // The first recorded submission determines punctuality; a later
       // market-value correction cannot turn a timely submission into a fine.
       if (!entries.has(submission.userId)) entries.set(submission.userId, submission);
