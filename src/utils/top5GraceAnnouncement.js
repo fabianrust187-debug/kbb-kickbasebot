@@ -293,3 +293,19 @@ export async function handleTop5GraceAnnouncementButton(interaction) {
   }
   return true;
 }
+
+
+export function startTop5GraceAnnouncementScheduler(client) {
+  const run = async () => {
+    for (const guild of client.guilds.cache.values()) {
+      try {
+        const result = await ensureTop5GraceAnnouncementButton(guild);
+        if (!result.ok) console.warn("⚠️ Top-5-Nachfrist-Button: " + result.error);
+      } catch (error) {
+        console.warn("⚠️ Top-5-Nachfrist-Button für " + guild.id + ": " + (error?.message || error));
+      }
+    }
+  };
+  setTimeout(() => run().catch(() => null), 15_000);
+  return setInterval(() => run().catch(() => null), 60_000);
+}
