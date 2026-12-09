@@ -111,7 +111,8 @@ async function fetchMessageHistory(channel, { after = null, maxPages = 8 } = {})
 
 export function top5HasPreviousPenalty(manager, messages, deadlineDateKey) {
   const id = String(manager.userId || "");
-  const earlierThan = new Date(deadlineDateKey + "T22:00:00+01:00").getTime();
+  const verifiedDeadline = deadlineForDateKey(deadlineDateKey);
+  const earlierThan = verifiedDeadline ? verifiedDeadline.deadlineUnix * 1000 : 0;
   const username = String(manager.username || "").toLowerCase().trim();
   if (DOCUMENTED_PREVIOUS_USERNAMES.has(username) && deadlineDateKey > "2026-11-03") return true;
   if (!/^\d{16,22}$/.test(id)) return false;
