@@ -496,10 +496,18 @@ export async function repairPublishedTop5GraceAnnouncement(guild, now = new Date
     const matches = currentMessages.filter(message =>
       message.author?.id === guild.client.user?.id
       && String(message.content || "").includes(targetMarker));
+    if (!matches.length) {
+      // The league owner may intentionally delete an incorrect announcement.
+      // Do not re-publish or ping anyone from a scheduled repair job: the
+      // existing admin control can generate a fresh, corrected notification.
+      repairedAnnouncements.add(existingKey);
+      return { ok: true, skipped: true, reason: "notice-deleted-use-admin-button" };
+    }
     if (matches.length !== 1) {
-      return { ok: false, error: matches.length
-        ? "Mehrere passende Ankündigungen: sicherheitshalber keine automatische Bearbeitung."
-        : "Bestehende Top-5-Ankündigung konnte nicht sicher gefunden werden." };
+      return {
+        ok: false,
+        error: "Mehrere passende Ankündigungen: sicherheitshalber keine automatische Bearbeitung.",
+      };
     }
     const message = matches[0];
     const originalContent = String(message.content || "");
