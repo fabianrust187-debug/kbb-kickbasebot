@@ -516,9 +516,18 @@ export async function repairPublishedTop5GraceAnnouncement(guild, now = new Date
         // The historical moderator notice refers to the same stable Discord
         // user ID. This works even when the member has changed username or
         // the Discord member lookup is temporarily unavailable.
-        if (!historical) historical = await fetchMessageHistory(channel, {
-          after: Date.parse("2026-07-28T00:00:00Z"), maxPages: 12,
-        });
+        if (!historical) {
+          try {
+            historical = await fetchMessageHistory(channel, {
+              after: Date.parse("2026-07-28T00:00:00Z"), maxPages: 12,
+            });
+          } catch (error) {
+            // Do not block a verified correction for Kas123 merely because
+            // historic notices for some other manager are too old to scan.
+            console.warn("⚠️ Top-5 historical penalty scan: " + (error?.message || error));
+            historical = [];
+          }
+        }
         confirmedRepeat = top5HasPreviousPenalty(
           { userId: match[1] }, historical, dateKey,
         );
