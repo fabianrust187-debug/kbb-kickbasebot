@@ -243,3 +243,33 @@ test("recovery refuses forged, expired or unverified control instead of guessing
   assert.equal(f.announcements.length, 0);
   assert.match(f.replies.at(-1), /Nachfrist nicht freigegeben/);
 });
+
+
+test("an older deadline button cannot announce after a newer round has started", async () => {
+  const f = fixture();
+  f.state.deadline = { dateKey: "2026-12-15", label: "15.12.2026 um 22:00 Uhr" };
+  f.state.deadlinePassed = false;
+  f.state.managers = [
+    kas, kug,
+    ...Array.from({ length: 11 }, (_, i) => ({ userId: String(333333333333333300n + BigInt(i)), username: "manager" + i })),
+  ];
+  f.interaction.message = {
+    author: { id: "bot-id" },
+    createdTimestamp: Date.parse("2026-12-09T01:00:00+01:00"),
+    components: [{ components: [{ customId: "kbb_top5_grace_announce:2026-12-08" }] }],
+  };
+  f.messages.set("new-round", {
+    id: "new-round",
+    channel: "top5",
+    author: { id: "bot-id" },
+    content: "🔄 **Neue Top-5-Runde gestartet.**",
+    createdTimestamp: Date.parse("2026-12-09T02:00:00+01:00"),
+  });
+  const result = await f.api.recoverTop5GraceSnapshotFromDiscord(
+    f.interaction, "2026-12-08", new Date("2026-12-09T03:39:00+01:00"),
+  );
+  assert.equal(result.ok, false);
+  assert.match(result.error, /andere Top-5-Runde/);
+  await f.api.handleTop5GraceAnnouncementButton(f.interaction);
+  assert.equal(f.announcements.length, 0, "expired controls must never send @everyone");
+});
