@@ -1,0 +1,173 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+const source = readFileSync(
+  new URL("../src/utils/top5GraceAnnouncement.js", import.meta.url), "utf8",
+).replace(/^\s*import\s*\{[\s\S]*?\}\s*from\s*["'][^"']+["'];/gm, "")
+  .replace(/\bexport\s+(?=(async\s+)?function|const|let|class)/g, "");
+
+class MockDate extends Date {
+  constructor(...args) {
+    super(...(args.length ? args : ["2026-12-09T03:39:00+01:00"]));
+  }
+  static now() { return new Date("2026-12-09T03:39:00+01:00").getTime(); }
+}
+
+class Row {
+  constructor() { this.components = []; }
+  addComponents(...components) { this.components.push(...components); return this; }
+}
+class Button {
+  setCustomId(value) { this.customId = value; return this; }
+  setEmoji(value) { this.emoji = value; return this; }
+  setLabel(value) { this.label = value; return this; }
+  setStyle(value) { this.style = value; return this; }
+}
+
+const kas = { userId: "111111111111111111", username: "Kas123" };
+const kug = {
+  userId: "222222222222222222", username: "Kuguzer",
+  submission: { playerName: "Nathan Tella", createdAt: "2026-12-08T22:15:00+01:00" },
+};
+const deadline = { dateKey: "2026-12-08", label: "08.12.2026 um 22:00 Uhr" };
+
+function fixture() {
+  const state = {
+    deadline, deadlinePassed: true,
+    failed: [kas, kug], missing: [kas], late: [kug],
+    managers: Array.from({ length: 13 }, (_, i) => ({ userId: "manager" + i })),
+    rosterComplete: true,
+  };
+  const round = { id: "round-current", createdAt: "2026-12-04T20:01:00+01:00" };
+  const messages = new Map(), announcements = [], controls = [], updates = [], replies = [];
+  const announceChannel = {
+    id: "announce", name: "✅・ankündigungen", isTextBased: () => true,
+    messages: { fetch: async () => new Map([...messages].filter(([, m]) => m.channel === "announce")) },
+    send: async payload => {
+      const id = "a" + (announcements.length + 1);
+      const message = {
+        id, channel: "announce", author: { id: "bot-id" },
+        createdTimestamp: MockDate.now(), content: payload.content,
+        async edit(data) { this.content = data.content; updates.push(data); },
+      };
+      messages.set(id, message);
+      announcements.push(payload);
+      return { id, url: "https://discord.test/" + id };
+    },
+  };
+  const top5Channel = {
+    id: "top5", name: "top5-abgabe", isTextBased: () => true,
+    messages: { fetch: async () => new Map([...messages].filter(([, m]) => m.channel === "top5")) },
+    send: async payload => {
+      const id = "t" + (controls.length + 1);
+      messages.set(id, {
+        id, channel: "top5", createdTimestamp: MockDate.now(),
+        author: { id: "bot-id" }, content: payload.content, components: payload.components,
+      });
+      controls.push(payload);
+      return { id };
+    },
+  };
+  const channels = new Map([["announce", announceChannel], ["top5", top5Channel]]);
+  const guild = {
+    id: "guild-id", client: { user: { id: "bot-id" } },
+    channels: { cache: channels, fetch: async id => channels.get(id) },
+  };
+  const permissions = { has: () => true };
+  const interaction = {
+    isButton: () => true,
+    customId: "kbb_top5_grace_announce:2026-12-08",
+    guild, guildId: guild.id, channelId: "top5", memberPermissions: permissions,
+    deferReply: async () => { replies.push("deferred"); },
+    editReply: async content => { replies.push(content); },
+    reply: async content => { replies.push(content); },
+  };
+  const injected = {
+    ActionRowBuilder: Row, ButtonBuilder: Button, ButtonStyle: { Danger: 4 },
+    PermissionFlagsBits: { Administrator: 8, ManageGuild: 32 },
+    getGuildSettings: () => ({ top5ChannelId: "top5", announcementChannelId: "announce" }),
+    getMissingTop5Managers: () => state,
+    getTop5Round: () => round,
+    ACTIVE_MANAGER_TARGET: 13,
+    process: { env: {} }, Date: MockDate, Intl,
+    setTimeout, setInterval,
+    console: { log: () => {}, warn: () => {}, error: () => {} },
+  };
+  const api = new Function(
+    ...Object.keys(injected),
+    source + "\nreturn { top5NextDayDeadline, top5HasPreviousPenalty, buildTop5GraceAnnouncement, ensureTop5GraceAnnouncementButton, handleTop5GraceAnnouncementButton };",
+  )(...Object.values(injected));
+  return { api, state, guild, interaction, permissions, announcements, controls, messages, replies, updates };
+}
+
+test("grace deadline is the following Wednesday at 22:00 Europe/Berlin", () => {
+  const { api } = fixture();
+  const grace = api.top5NextDayDeadline(deadline);
+  assert.equal(grace.key, "2026-12-09");
+  assert.equal(grace.label, "09.12.2026 um 22:00 Uhr");
+  assert.equal(new Date(grace.unix * 1000).toISOString(), "2026-12-09T21:00:00.000Z");
+  const summer = api.top5NextDayDeadline({ dateKey: "2026-09-15" });
+  assert.equal(new Date(summer.unix * 1000).toISOString(), "2026-09-16T20:00:00.000Z");
+});
+
+test("repeat penalty uses confirmed past announcement or known Kas123 violation", () => {
+  const { api } = fixture();
+  assert.equal(api.top5HasPreviousPenalty(kas, [], deadline.dateKey), true);
+  assert.equal(api.top5HasPreviousPenalty(kug, [], deadline.dateKey), false);
+  assert.equal(api.top5HasPreviousPenalty(kug, [{
+    content: "⚠️ Top-5-Verstoß – Nachfrist <@222222222222222222> Strafe 2.000.000 €",
+    createdTimestamp: Date.parse("2026-10-06T22:30:00+02:00"),
+  }], deadline.dateKey), true);
+  assert.equal(api.top5HasPreviousPenalty(kug, [{
+    content: "⚠️ Top-5-Verstoß – Nachfrist <@222222222222222222> Strafe 2.000.000 €",
+    createdTimestamp: Date.parse("2026-12-09T00:00:00+01:00"),
+  }], deadline.dateKey), false);
+});
+
+test("admin control posts exactly one announcement with Kas123 3m, first offense 2m, no second submission for late users", async () => {
+  const f = fixture();
+  const first = await f.api.ensureTop5GraceAnnouncementButton(f.guild);
+  const next = await f.api.ensureTop5GraceAnnouncementButton(f.guild);
+  assert.equal(first.created, true);
+  assert.equal(next.cached, true);
+  assert.equal(f.controls.length, 1);
+  assert.equal(f.controls[0].components[0].components[0].customId,
+    "kbb_top5_grace_announce:2026-12-08");
+
+  assert.equal(await f.api.handleTop5GraceAnnouncementButton(f.interaction), true);
+  assert.equal(f.announcements.length, 1);
+  const post = f.announcements[0];
+  assert.match(post.content, /<@111111111111111111> — \*\*3\.000\.000 €\*\*/);
+  assert.match(post.content, /<@222222222222222222> — \*\*2\.000\.000 €\*\*/);
+  assert.match(post.content, /Nachfrist: 09\.12\.2026 um 22:00 Uhr/);
+  assert.match(post.content, /Nathan Tella.*nachgereicht/);
+  assert.match(post.content, /keine zweite Abgabe erforderlich/);
+  assert.match(post.content, /KBB_TOP5_NACHFRIST:guild-id:2026-12-08/);
+  assert.deepEqual(post.allowedMentions, {
+    parse: ["everyone"],
+    users: [kas.userId, kug.userId],
+  });
+
+  // A repeated admin click cannot send a second @everyone.
+  await f.api.handleTop5GraceAnnouncementButton(f.interaction);
+  assert.equal(f.announcements.length, 1);
+  assert.equal(f.updates.length, 0);
+
+  // If a missing manager submits later, edit only the original notice.
+  f.state.missing = [];
+  f.state.late = [kug, { ...kas, submission: { playerName: "Test", createdAt: "2026-12-09T09:00:00+01:00" } }];
+  f.state.failed = [...f.state.late];
+  await f.api.handleTop5GraceAnnouncementButton(f.interaction);
+  assert.equal(f.announcements.length, 1);
+  assert.equal(f.updates.length, 1);
+  assert.deepEqual(f.updates[0].allowedMentions, { parse: [] });
+});
+
+test("users without admin or Manage Guild permission cannot publish", async () => {
+  const f = fixture();
+  f.permissions.has = () => false;
+  await f.api.handleTop5GraceAnnouncementButton(f.interaction);
+  assert.equal(f.announcements.length, 0);
+  assert.match(String(f.replies[0].content), /Nur die Ligaleitung/);
+});
