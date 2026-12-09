@@ -2,6 +2,8 @@ import { ActionRowBuilder, ButtonBuilder, ButtonStyle, PermissionFlagsBits } fro
 import { getGuildSettings } from "./guildSettings.js";
 import { getMissingTop5Managers } from "./top5Deadline.js";
 import { getTop5Round } from "./top5Store.js";
+import { getManagers } from "./managerStore.js";
+import { parseTop5SubmissionMessage, parseTop5ExemptionMessage } from "./top5Recovery.js";
 import { ACTIVE_MANAGER_TARGET } from "./activeManagerRoster.js";
 
 const PREFIX = "kbb_top5_grace_announce:";
@@ -220,6 +222,121 @@ export async function ensureTop5GraceAnnouncementButton(guild, now = new Date())
   }
 }
 
+
+function deadlineForDateKey(dateKey) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey || "")) return null;
+  const [year, month, day] = dateKey.split("-").map(Number);
+  const localDate = new Date(Date.UTC(year, month - 1, day));
+  if (!Number.isFinite(localDate.getTime()) || localDate.getUTCFullYear() !== year
+      || localDate.getUTCMonth() + 1 !== month || localDate.getUTCDate() !== day
+      || localDate.getUTCDay() !== 2) return null;
+  const friday = new Date(Date.UTC(year, month - 1, day - 4));
+  return {
+    dateKey,
+    key: dateKey + "T22:00",
+    label: String(day).padStart(2, "0") + "." + String(month).padStart(2, "0") + "." + year + " um 22:00 Uhr",
+    deadlineUnix: berlinToUnix(year, month, day),
+    fridayUnix: berlinToUnix(friday.getUTCFullYear(), friday.getUTCMonth() + 1, friday.getUTCDate(), 20),
+  };
+}
+
+// A Discord recovery can re-create activeRound.createdAt with the restart time.
+// The button's Tuesday date, by contrast, was written to Discord before any
+// subsequent local state change. Reconstruct the verified *same* round from
+// canonical messages rather than trusting a transient reconstructed createdAt.
+export async function recoverTop5GraceSnapshotFromDiscord(interaction, deadlineKey, now = new Date()) {
+  const deadline = deadlineForDateKey(deadlineKey);
+  if (!deadline || now.getTime() < deadline.deadlineUnix * 1000 || isOldGraceDeadline(deadline, now)) {
+    return { ok: false, error: "Diese Nachfrist ist noch nicht eröffnet oder bereits abgelaufen." };
+  }
+  const msg = interaction.message;
+  const botId = interaction.guild?.client?.user?.id;
+  if (!botId || msg?.author?.id !== botId
+      || !msg.components?.some(row => row.components?.some(component => component.customId === PREFIX + deadlineKey))
+      || !Number.isFinite(msg.createdTimestamp)
+      || msg.createdTimestamp < deadline.deadlineUnix * 1000
+      || msg.createdTimestamp > now.getTime()) {
+    return { ok: false, error: "Der ursprüngliche Nachfrist-Button konnte nicht als aktuelle Bot-Meldung bestätigt werden." };
+  }
+
+  const managers = getManagers(interaction.guildId);
+  if (managers.length !== ACTIVE_MANAGER_TARGET
+      || new Set(managers.map(manager => String(manager.userId))).size !== ACTIVE_MANAGER_TARGET) {
+    return { ok: false, error: "Managerliste nicht vollständig (" + managers.length + "/" + ACTIVE_MANAGER_TARGET + ")." };
+  }
+  const settings = getGuildSettings(interaction.guildId);
+  const channelId = settings.top5ChannelId || DEFAULT_CHANNEL_ID;
+  const channel = await interaction.guild.channels.fetch(channelId).catch(() => null);
+  if (!channel?.isTextBased?.() || !channel.messages?.fetch) {
+    return { ok: false, error: "Der Top-5-Verlauf ist nicht erreichbar." };
+  }
+  const messages = await fetchMessageHistory(channel, {
+    after: deadline.fridayUnix * 1000,
+    maxPages: 12,
+  });
+
+  // Starting any newer round invalidates the old penalty button. The official
+  // deadline notice can also prove this round existed if the start marker was
+  // pruned; never infer a complete round from an arbitrary button alone.
+  const relevant = messages.filter(message =>
+    message.author?.id === botId
+    && (message.createdTimestamp || 0) >= deadline.fridayUnix * 1000);
+  const starts = relevant.filter(message => String(message.content || "").includes("Neue Top-5-Runde gestartet"));
+  const newStart = starts.find(message => message.createdTimestamp > deadline.deadlineUnix * 1000);
+  if (newStart) return { ok: false, error: "Inzwischen wurde bereits eine andere Top-5-Runde gestartet." };
+
+  const matchingDeadlineNotice = relevant.some(message =>
+    message.createdTimestamp >= deadline.deadlineUnix * 1000
+    && message.createdTimestamp < deadline.deadlineUnix * 1000 + 24 * 3600_000
+    && String(message.content || "").includes("Top-5-Abgabefrist beendet")
+    && String(message.content || "").includes(deadline.label));
+  const marker = starts.filter(message => message.createdTimestamp <= deadline.deadlineUnix * 1000)
+    .sort((a, b) => b.createdTimestamp - a.createdTimestamp)[0];
+  if (!marker && !matchingDeadlineNotice) {
+    return { ok: false, error: "Der Rundenbeginn und die ursprüngliche Fristmeldung konnten in Discord nicht bestätigt werden." };
+  }
+
+  const oldestAllowed = marker ? Math.max(deadline.fridayUnix * 1000, marker.createdTimestamp) : deadline.fridayUnix * 1000;
+  const active = relevant.filter(message => message.createdTimestamp >= oldestAllowed
+    && message.createdTimestamp <= now.getTime());
+  const entries = new Map(), exemptions = new Map();
+  for (const message of active.sort((a, b) => a.createdTimestamp - b.createdTimestamp)) {
+    const submission = parseTop5SubmissionMessage(message);
+    if (submission) {
+      // The first recorded submission determines punctuality; a later
+      // market-value correction cannot turn a timely submission into a fine.
+      if (!entries.has(submission.userId)) entries.set(submission.userId, submission);
+    }
+    const exemption = parseTop5ExemptionMessage(message);
+    if (exemption) exemptions.set(exemption.userId, exemption);
+  }
+
+  const missing = [], late = [], timely = [], exempted = [];
+  for (const manager of managers) {
+    const id = String(manager.userId);
+    if (exemptions.has(id)) {
+      exempted.push({ ...manager, exemption: exemptions.get(id) });
+      continue;
+    }
+    const submission = entries.get(id);
+    if (!submission) {
+      missing.push(manager);
+    } else if (Date.parse(submission.createdAt) > deadline.deadlineUnix * 1000) {
+      late.push({ ...manager, submission });
+    } else {
+      timely.push({ ...manager, submission });
+    }
+  }
+  return {
+    ok: true,
+    source: "discord-round-snapshot",
+    state: {
+      managers, deadline, deadlinePassed: true, rosterComplete: true,
+      missing, late, timely, exempted, failed: [...missing, ...late],
+    },
+  };
+}
+
 export async function handleTop5GraceAnnouncementButton(interaction) {
   if (!interaction.isButton?.() || !String(interaction.customId || "").startsWith(PREFIX)) return false;
   if (!interaction.guild || !interaction.guildId) {
@@ -239,12 +356,28 @@ export async function handleTop5GraceAnnouncementButton(interaction) {
     return true;
   }
   await interaction.deferReply({ ephemeral: true });
-  const result = getMissingTop5Managers(interaction.guildId, ACTIVE_MANAGER_TARGET);
+  const now = new Date();
   const clickedDeadline = interaction.customId.slice(PREFIX.length);
-  if (!getTop5Round(interaction.guildId) || !result.deadlinePassed || !result.rosterComplete
-    || result.deadline?.dateKey !== clickedDeadline || isOldGraceDeadline(result.deadline, new Date())) {
-    await interaction.editReply("❌ Diese Nachfrist-Aktion gehört nicht zur aktuellen gültigen Runde.");
-    return true;
+  let result = getMissingTop5Managers(interaction.guildId, ACTIVE_MANAGER_TARGET, now);
+  const localIsValid = Boolean(getTop5Round(interaction.guildId)
+    && result.deadlinePassed && result.rosterComplete
+    && result.deadline?.dateKey === clickedDeadline
+    && !isOldGraceDeadline(result.deadline, now));
+  if (!localIsValid) {
+    // The restart can rewrite local round.createdAt and make the Tuesday
+    // computed from it disagree with this genuine Discord button.
+    try {
+      const recovered = await recoverTop5GraceSnapshotFromDiscord(interaction, clickedDeadline, now);
+      if (!recovered.ok) {
+        await interaction.editReply("❌ Nachfrist nicht freigegeben: " + recovered.error);
+        return true;
+      }
+      result = recovered.state;
+      console.log("♻️ KBB Top-5 grace state restored from Discord for " + clickedDeadline);
+    } catch (error) {
+      await interaction.editReply("❌ Nachfrist-Daten konnten nicht sicher wiederhergestellt werden: " + (error?.message || error));
+      return true;
+    }
   }
   if (!result.failed.length) {
     await interaction.editReply("✅ Keine fehlenden oder verspäteten Abgaben.");
@@ -270,7 +403,7 @@ export async function handleTop5GraceAnnouncementButton(interaction) {
     const previous = new Set(offenders
       .filter(m => top5HasPreviousPenalty(m, history, result.deadline.dateKey))
       .map(m => String(m.userId)));
-    const announcement = buildTop5GraceAnnouncement(result, interaction.guildId, top5ChannelId, previous);
+    const announcement = buildTop5GraceAnnouncement(result, interaction.guildId, top5ChannelId, previous, now);
     if (existing) {
       if (existing.content !== announcement.content) {
         await existing.edit({ content: announcement.content, allowedMentions: { parse: [] } });
