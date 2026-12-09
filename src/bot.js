@@ -16,6 +16,7 @@ import { runTop5MarketValueRetry } from "./commands/kbbTop5MarketValueRetry.js";
 import { runTop5Start } from "./commands/kbbTop5Start.js";
 import { startTop5DeadlineScheduler } from "./utils/top5Deadline.js";
 import { startTop5LateSubmissionScheduler } from "./utils/top5LateSubmissionScheduler.js";
+import { handleTop5GraceAnnouncementButton, startTop5GraceAnnouncementScheduler } from "./utils/top5GraceAnnouncement.js";
 import { startKickbaseTransferFeedScheduler } from "./utils/kickbaseTransferFeedScheduler.js";
 import { handleTop5Button, handleTop5ButtonModal } from "./utils/top5ButtonHandler.js";
 import { runTop5ResetWithUi } from "./utils/top5ResetHandler.js";
@@ -48,6 +49,7 @@ client.once(Events.ClientReady, async () => {
 
   startTop5DeadlineScheduler(client);
   startTop5LateSubmissionScheduler(client);
+  startTop5GraceAnnouncementScheduler(client);
   console.log("⏰ Top-5 deadline scheduler active: Tuesday 22:00 Europe/Berlin");
   console.log("⚠️ Top-5 late-submission recovery active until the round is closed/new Friday round starts.");
 
@@ -107,6 +109,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
   try {
     if (interaction.isButton()) {
       if (await handleLivetickerNotificationButton(interaction)) return;
+      if (await handleTop5GraceAnnouncementButton(interaction)) return;
       if (await handleTop5Button(interaction)) return;
     }
 
