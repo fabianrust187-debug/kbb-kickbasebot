@@ -340,3 +340,46 @@ test("repeat penalty can be resolved by a verified historical mention even witho
   };
   assert.equal(f.api.top5HasPreviousPenalty(managerWithoutName, [oldNotice], "2026-12-08"), true);
 });
+
+
+test("deleted incorrect announcement: re-click publishes a new 3m Kas123 fine using live Discord membership", async () => {
+  const f = fixture();
+  f.state.missing = [{ userId: kas.userId }];
+  f.state.late = [{ userId: kug.userId, submission: kug.submission }];
+  f.state.failed = [...f.state.missing, ...f.state.late];
+  f.guild.members = {
+    fetch: async id => ({
+      user: { username: id === kas.userId ? "changed-handle" : "other-handle" },
+      displayName: id === kas.userId ? "Kas123" : "Kuguzer",
+      nickname: id === kas.userId ? "Kas123" : "Kuguzer",
+    }),
+  };
+  // No current bot notice exists in #ankündigungen, because it was deleted.
+  // The November moderation notice remains available as historical evidence.
+  f.messages.set("historical-Nov-3", {
+    id: "historical-Nov-3", channel: "announce",
+    author: { id: "moderator" },
+    createdTimestamp: Date.parse("2026-11-03T22:27:00+01:00"),
+    content: "⚠️ Top-5-Verstoß – Nachfrist\n<@" + kas.userId + "> bekam eine Strafe von 2.000.000 €",
+  });
+  const result = await f.api.repairPublishedTop5GraceAnnouncement(
+    f.guild, new Date("2026-12-09T03:50:00+01:00"),
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.reason, "notice-deleted-use-admin-button");
+  assert.equal(f.announcements.length, 0, "background repair never posts a notification");
+
+  await f.api.handleTop5GraceAnnouncementButton(f.interaction);
+  assert.equal(f.announcements.length, 1, "manual admin click should publish once");
+  assert.match(f.announcements[0].content,
+    /<@111111111111111111> — \*\*3\.000\.000 €\*\* \(Wiederholungsverstoß\)/);
+  assert.match(f.announcements[0].content,
+    /<@222222222222222222> — \*\*2\.000\.000 €\*\* \(Erstverstoß\)/);
+  assert.match(f.announcements[0].content, /Nachfrist: 09\.12\.2026 um 22:00 Uhr/);
+  assert.deepEqual(f.announcements[0].allowedMentions, {
+    parse: ["everyone"], users: [kas.userId, kug.userId],
+  });
+
+  await f.api.handleTop5GraceAnnouncementButton(f.interaction);
+  assert.equal(f.announcements.length, 1, "a second click must never re-ping @everyone");
+});
