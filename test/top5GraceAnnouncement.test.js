@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { parseTop5SubmissionMessage, parseTop5ExemptionMessage } from "../src/utils/top5Recovery.js";
 
 const source = readFileSync(
   new URL("../src/utils/top5GraceAnnouncement.js", import.meta.url), "utf8",
@@ -88,6 +89,9 @@ function fixture() {
     PermissionFlagsBits: { Administrator: 8, ManageGuild: 32 },
     getGuildSettings: () => ({ top5ChannelId: "top5", announcementChannelId: "announce" }),
     getMissingTop5Managers: () => state,
+    getManagers: () => state.managers,
+    parseTop5SubmissionMessage,
+    parseTop5ExemptionMessage,
     getTop5Round: () => round,
     ACTIVE_MANAGER_TARGET: 13,
     process: { env: {} }, Date: MockDate, Intl,
@@ -96,7 +100,7 @@ function fixture() {
   };
   const api = new Function(
     ...Object.keys(injected),
-    source + "\nreturn { top5NextDayDeadline, top5HasPreviousPenalty, buildTop5GraceAnnouncement, ensureTop5GraceAnnouncementButton, handleTop5GraceAnnouncementButton };",
+    source + "\nreturn { top5NextDayDeadline, top5HasPreviousPenalty, buildTop5GraceAnnouncement, ensureTop5GraceAnnouncementButton, handleTop5GraceAnnouncementButton, recoverTop5GraceSnapshotFromDiscord };",
   )(...Object.values(injected));
   return { api, state, guild, interaction, permissions, announcements, controls, messages, replies, updates };
 }
@@ -170,4 +174,72 @@ test("users without admin or Manage Guild permission cannot publish", async () =
   await f.api.handleTop5GraceAnnouncementButton(f.interaction);
   assert.equal(f.announcements.length, 0);
   assert.match(String(f.replies[0].content), /Nur die Ligaleitung/);
+});
+
+
+test("a button created for Dec 8 remains valid after local state is restored with a Dec 15 deadline", async () => {
+  const f = fixture();
+  f.state.managers = [
+    kas, kug,
+    ...Array.from({ length: 11 }, (_, i) => ({ userId: String(333333333333333300n + BigInt(i)), username: "manager" + i })),
+  ];
+  const created = await f.api.ensureTop5GraceAnnouncementButton(f.guild);
+  assert.equal(created.created, true);
+  const control = f.messages.get(created.messageId);
+  f.interaction.message = {
+    ...control,
+    createdTimestamp: Date.parse("2026-12-09T03:38:00+01:00"),
+    components: control.components,
+  };
+  const botAuthor = { id: "bot-id" };
+  function add(id, time, content) {
+    f.messages.set(id, {
+      id, channel: "top5",
+      createdTimestamp: Date.parse(time),
+      createdAt: new Date(time), author: botAuthor, content,
+    });
+  }
+  add("start", "2026-12-04T20:01:00+01:00", "🔄 **Neue Top-5-Runde gestartet.**");
+  for (const [i, manager] of f.state.managers.slice(2).entries()) {
+    add("ontime" + i, "2026-12-07T18:00:00+01:00",
+      "Manager: <@" + manager.userId + "> hat **Beispielspieler " + i + "** abgegeben. • MW: 10.000.000 €");
+  }
+  add("late", "2026-12-08T22:15:00+01:00",
+    "Manager: <@" + kug.userId + "> hat **Nathan Tella** abgegeben. • MW: 8.238.165 €");
+  add("deadline", "2026-12-08T22:00:00+01:00",
+    "⏰ Top-5-Abgabefrist beendet\nFolgende Manager haben bis 08.12.2026 um 22:00 Uhr nicht abgegeben.");
+
+  // Ephemeral Discloud state was restored or changed after showing the button:
+  // getRoundDeadline derives the *wrong* Tuesday from the new createdAt.
+  f.state.deadline = { dateKey: "2026-12-15", label: "15.12.2026 um 22:00 Uhr" };
+  f.state.deadlinePassed = false;
+  await f.api.handleTop5GraceAnnouncementButton(f.interaction);
+
+  assert.equal(f.announcements.length, 1, "same valid button must still create one announcement");
+  const content = f.announcements[0].content;
+  assert.match(content, /08\.12\.2026 um 22:00 Uhr/);
+  assert.match(content, /Nachfrist: 09\.12\.2026 um 22:00 Uhr/);
+  assert.match(content, /Betroffene Manager:\*\* 2\/13/);
+  assert.match(content, /<@111111111111111111> — \*\*3\.000\.000 €\*\*/);
+  assert.match(content, /<@222222222222222222> — \*\*2\.000\.000 €\*\*/);
+  assert.match(content, /Nathan Tella/);
+  assert.equal((content.match(/noch keine Abgabe/g) || []).length, 1, "only Kas123 still has to submit");
+  assert.doesNotMatch(content, /15\.12\.2026/);
+  assert.deepEqual(f.announcements[0].allowedMentions, {
+    parse: ["everyone"], users: [kas.userId, kug.userId],
+  });
+  await f.api.handleTop5GraceAnnouncementButton(f.interaction);
+  assert.equal(f.announcements.length, 1, "repeated click must not send a second @everyone");
+});
+
+test("recovery refuses forged, expired or unverified control instead of guessing penalties", async () => {
+  const f = fixture();
+  f.state.deadline = { dateKey: "2026-12-15", label: "15.12.2026 um 22:00 Uhr" };
+  f.state.deadlinePassed = false;
+  const recovered = await f.api.recoverTop5GraceSnapshotFromDiscord(f.interaction, "2026-12-08",
+    new Date("2026-12-09T03:39:00+01:00"));
+  assert.equal(recovered.ok, false, "an interaction without a genuine Bot message cannot be trusted");
+  await f.api.handleTop5GraceAnnouncementButton(f.interaction);
+  assert.equal(f.announcements.length, 0);
+  assert.match(f.replies.at(-1), /Nachfrist nicht freigegeben/);
 });
