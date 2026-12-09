@@ -104,7 +104,7 @@ async function fetchMessageHistory(channel, { after = null, maxPages = 8 } = {})
     if (after && oldest.createdTimestamp < after) return messages;
     before = oldest.id;
   }
-  throw new Error("Mehr als 800 Nachrichten: sichere Prüfung gegen doppelte Ankündigungen nicht möglich.");
+  throw new Error("Discord-Verlauf übersteigt den sicheren Prüfumfang; eine doppelte Ankündigung wird vorsorglich verhindert.");
 }
 
 export function top5HasPreviousPenalty(manager, messages, deadlineDateKey) {
