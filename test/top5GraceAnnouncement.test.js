@@ -100,7 +100,7 @@ function fixture() {
   };
   const api = new Function(
     ...Object.keys(injected),
-    source + "\nreturn { top5NextDayDeadline, top5HasPreviousPenalty, buildTop5GraceAnnouncement, ensureTop5GraceAnnouncementButton, handleTop5GraceAnnouncementButton, recoverTop5GraceSnapshotFromDiscord };",
+    source + "\nreturn { top5NextDayDeadline, top5HasPreviousPenalty, buildTop5GraceAnnouncement, ensureTop5GraceAnnouncementButton, handleTop5GraceAnnouncementButton, recoverTop5GraceSnapshotFromDiscord, repairPublishedTop5GraceAnnouncement };",
   )(...Object.values(injected));
   return { api, state, guild, interaction, permissions, announcements, controls, messages, replies, updates };
 }
@@ -272,4 +272,71 @@ test("an older deadline button cannot announce after a newer round has started",
   assert.match(result.error, /andere Top-5-Runde/);
   await f.api.handleTop5GraceAnnouncementButton(f.interaction);
   assert.equal(f.announcements.length, 0, "expired controls must never send @everyone");
+});
+
+
+test("Dec 9 published notice is edited in place when Kas123 has a Discord nickname but no saved username", async () => {
+  const f = fixture();
+  f.guild.members = {
+    fetch: async id => ({
+      user: {
+        id,
+        username: id === kas.userId ? "another-account-name" : "another-user",
+        globalName: id === kas.userId ? "Kas123" : "Kuguzer",
+      },
+      nickname: id === kas.userId ? "Kas123" : "Kuguzer",
+      displayName: id === kas.userId ? "Kas123" : "Kuguzer",
+    }),
+  };
+  // The actual, existing message is owned by the bot; the raw Discord message
+  // has stable mention IDs but not a stored username in the local manager list.
+  const postedId = "actual-notice";
+  f.messages.set(postedId, {
+    id: postedId,
+    channel: "announce",
+    author: { id: "bot-id" },
+    createdTimestamp: Date.parse("2026-12-09T03:50:00+01:00"),
+    content: [
+      "@everyone",
+      "",
+      "## ⚠️ Top-5-Verstoß – Nachfrist",
+      "**Reguläre Frist:** 08.12.2026 um 22:00 Uhr",
+      "### 💸 Strafen",
+      "• <@" + kas.userId + "> — **2.000.000 €** (Erstverstoß)",
+      "• <@" + kug.userId + "> — **2.000.000 €** (Erstverstoß)",
+      "Kuguzer hat Nathan Tella verspätet nachgereicht.",
+      "-# KBB_TOP5_NACHFRIST:guild-id:2026-12-08",
+    ].join("\n"),
+    async edit(update) {
+      this.content = update.content;
+      f.updates.push(update);
+    },
+  });
+  const result = await f.api.repairPublishedTop5GraceAnnouncement(
+    f.guild, new Date("2026-12-09T04:05:00+01:00"),
+  );
+  assert.equal(result.ok, true);
+  assert.equal(result.corrected, 1);
+  assert.equal(result.messageId, postedId);
+  assert.equal(f.announcements.length, 0, "no new message may be posted");
+  assert.equal(f.updates.length, 1);
+  assert.deepEqual(f.updates[0].allowedMentions, { parse: [] });
+  assert.match(f.updates[0].content, new RegExp("<@" + kas.userId + "> — \\*\\*3\\.000\\.000 €\\*\\* \\(Wiederholungsverstoß\\)"));
+  assert.match(f.updates[0].content, new RegExp("<@" + kug.userId + "> — \\*\\*2\\.000\\.000 €\\*\\* \\(Erstverstoß\\)"));
+  assert.equal(f.messages.get(postedId).content.includes("@everyone"), true, "existing announcement is retained");
+  const second = await f.api.repairPublishedTop5GraceAnnouncement(
+    f.guild, new Date("2026-12-09T04:06:00+01:00"),
+  );
+  assert.equal(second.skipped, true);
+  assert.equal(f.updates.length, 1, "same message should not be edited twice");
+});
+
+test("repeat penalty can be resolved by a verified historical mention even without nickname", () => {
+  const f = fixture();
+  const managerWithoutName = { userId: kas.userId };
+  const oldNotice = {
+    content: "⚠️ Top-5-Verstoß – Nachfrist\n<@" + kas.userId + "> hat eine Strafe von 2.000.000 € erhalten.",
+    createdTimestamp: Date.parse("2026-11-03T22:27:00+01:00"),
+  };
+  assert.equal(f.api.top5HasPreviousPenalty(managerWithoutName, [oldNotice], "2026-12-08"), true);
 });
