@@ -18,6 +18,43 @@ const publishing = new Set();
 // Historical Discord announcements are searched by stable user ID for all managers.
 // This seed covers the documented case if old message history was edited or moved.
 const DOCUMENTED_PREVIOUS_USERNAMES = new Set(["kas123"]);
+const KNOWN_LEGACY_PENALTY_DATE = "2026-11-03";
+const AUTO_REPAIR_DATE = "2026-12-08";
+const repairedAnnouncements = new Set();
+
+function normalizedAlias(value) {
+  return String(value || "").trim().toLowerCase().replace(/^@/, "");
+}
+
+async function resolveManagerAliases(guild, manager) {
+  const names = [manager.username, manager.userTag, ...(manager.aliases || [])]
+    .map(normalizedAlias).filter(Boolean);
+  if (!manager.userId || !guild?.members?.fetch) return { ...manager, aliases: names };
+  try {
+    const member = await guild.members.fetch(String(manager.userId));
+    names.push(
+      member?.user?.username,
+      member?.user?.globalName,
+      member?.displayName,
+      member?.nickname,
+      member?.user?.tag,
+    );
+  } catch {
+    // Historical mentions may still establish a previous penalty if member
+    // resolution is temporarily unavailable.
+  }
+  return { ...manager, aliases: [...new Set(names.map(normalizedAlias).filter(Boolean))] };
+}
+
+async function resolvePriorPenaltyIds(guild, offenders, history, dateKey) {
+  const ids = await Promise.all(offenders.map(async manager => {
+    const enriched = await resolveManagerAliases(guild, manager);
+    return top5HasPreviousPenalty(enriched, history, dateKey)
+      ? String(manager.userId) : null;
+  }));
+  return new Set(ids.filter(Boolean));
+}
+
 
 function berlinParts(date) {
   const values = Object.fromEntries(new Intl.DateTimeFormat("en-GB", {
@@ -113,8 +150,10 @@ export function top5HasPreviousPenalty(manager, messages, deadlineDateKey) {
   const id = String(manager.userId || "");
   const verifiedDeadline = deadlineForDateKey(deadlineDateKey);
   const earlierThan = verifiedDeadline ? verifiedDeadline.deadlineUnix * 1000 : 0;
-  const username = String(manager.username || "").toLowerCase().trim();
-  if (DOCUMENTED_PREVIOUS_USERNAMES.has(username) && deadlineDateKey > "2026-11-03") return true;
+  const aliases = [manager.username, manager.userTag, ...(manager.aliases || [])]
+    .map(normalizedAlias).filter(Boolean);
+  if (deadlineDateKey > KNOWN_LEGACY_PENALTY_DATE
+      && aliases.some(alias => DOCUMENTED_PREVIOUS_USERNAMES.has(alias))) return true;
   if (!/^\d{16,22}$/.test(id)) return false;
   const mention = new RegExp("<@!?" + id + ">");
   return messages.some(m => {
@@ -402,9 +441,9 @@ export async function handleTop5GraceAnnouncementButton(interaction) {
     const existing = history.find(m => m.author?.id === interaction.guild.client.user?.id
       && String(m.content || "").includes(marker(interaction.guildId, clickedDeadline)));
     const offenders = [...result.missing, ...result.late];
-    const previous = new Set(offenders
-      .filter(m => top5HasPreviousPenalty(m, history, result.deadline.dateKey))
-      .map(m => String(m.userId)));
+    const previous = await resolvePriorPenaltyIds(
+      interaction.guild, offenders, history, result.deadline.dateKey,
+    );
     const announcement = buildTop5GraceAnnouncement(result, interaction.guildId, top5ChannelId, previous, now);
     if (existing) {
       if (existing.content !== announcement.content) {
@@ -430,12 +469,74 @@ export async function handleTop5GraceAnnouncementButton(interaction) {
 }
 
 
+
+/**
+ * Repair the bot's already-published Dec 8 notice after deployment, when the
+ * documented Kas123 repeat was incorrectly labeled as a first offense.
+ * This edits exactly one bot-owned message without sending a new @everyone,
+ * posting new announcements, or touching Kickbase balances.
+ */
+export async function repairPublishedTop5GraceAnnouncement(guild, now = new Date()) {
+  const dateKey = AUTO_REPAIR_DATE;
+  if (isOldGraceDeadline({ dateKey }, now)) return { ok: true, skipped: true, reason: "outside-repair-window" };
+  const existingKey = guild.id + ":" + dateKey;
+  if (repairedAnnouncements.has(existingKey)) return { ok: true, skipped: true, reason: "already-checked" };
+  const channelId = findAnnouncementChannelId(guild);
+  if (!channelId) return { ok: false, error: "Ankündigungskanal nicht gefunden." };
+  const channel = await guild.channels.fetch(channelId).catch(() => null);
+  if (!channel?.isTextBased?.() || !channel.messages?.fetch) {
+    return { ok: false, error: "Ankündigungskanal kann nicht gelesen werden." };
+  }
+  try {
+    const currentMessages = await fetchMessageHistory(channel, {
+      after: Date.parse("2026-12-08T00:00:00Z"),
+      maxPages: 8,
+    });
+    const targetMarker = marker(guild.id, dateKey);
+    const matches = currentMessages.filter(message =>
+      message.author?.id === guild.client.user?.id
+      && String(message.content || "").includes(targetMarker));
+    if (matches.length !== 1) {
+      return { ok: false, error: matches.length
+        ? "Mehrere passende Ankündigungen: sicherheitshalber keine automatische Bearbeitung."
+        : "Bestehende Top-5-Ankündigung konnte nicht sicher gefunden werden." };
+    }
+    const message = matches[0];
+    const originalContent = String(message.content || "");
+    let content = originalContent;
+    const fineLine = /^• <@!?(\d{16,22})> — \*\*2\.000\.000 €\*\* \(Erstverstoß\)$/gm;
+    let repaired = 0;
+    for (const match of originalContent.matchAll(fineLine)) {
+      const identified = await resolveManagerAliases(guild, { userId: match[1] });
+      if (!identified.aliases.some(alias => DOCUMENTED_PREVIOUS_USERNAMES.has(alias))) continue;
+      content = content.replace(match[0],
+        "• <@" + match[1] + "> — **3.000.000 €** (Wiederholungsverstoß)");
+      repaired += 1;
+    }
+    if (repaired > 1) return { ok: false, error: "Mehrdeutige Wiederholungsverstöße: keine automatische Bearbeitung." };
+    if (content !== originalContent) {
+      await message.edit({
+        content,
+        allowedMentions: { parse: [] },
+      });
+    }
+    // A verified, already-corrected message can be left untouched.
+    repairedAnnouncements.add(existingKey);
+    return { ok: true, corrected: repaired, messageId: message.id };
+  } catch (error) {
+    return { ok: false, error: error?.message || String(error) };
+  }
+}
+
 export function startTop5GraceAnnouncementScheduler(client) {
   const run = async () => {
     for (const guild of client.guilds.cache.values()) {
       try {
         const result = await ensureTop5GraceAnnouncementButton(guild);
         if (!result.ok) console.warn("⚠️ Top-5-Nachfrist-Button: " + result.error);
+        const repaired = await repairPublishedTop5GraceAnnouncement(guild);
+        if (!repaired.ok) console.warn("⚠️ Top-5-Korrektur: " + repaired.error);
+        else if (repaired.corrected) console.log("✅ Top-5-Strafankündigung korrigiert: " + repaired.messageId);
       } catch (error) {
         console.warn("⚠️ Top-5-Nachfrist-Button für " + guild.id + ": " + (error?.message || error));
       }
