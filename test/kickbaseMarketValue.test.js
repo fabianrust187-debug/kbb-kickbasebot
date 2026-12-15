@@ -118,3 +118,56 @@ test("ambiguous Möller variants are rejected instead of guessing a player", asy
     globalThis.fetch = previousFetch;
   }
 });
+
+
+test("El Oahdi resolves verified canonical El Ouahdi even with a surname-only upstream index", async () => {
+  const old = globalThis.fetch;
+  globalThis.fetch = async url => {
+    const u = new URL(String(url));
+    const player = { pi: "901", fn: "Zakaria", ln: "El Ouahdi", mv: 11000000 };
+    if (u.pathname.endsWith("/players/search")) {
+      return reply(200, { it: u.searchParams.get("query").toLowerCase() === "ouahdi" ? [player] : [] });
+    }
+    return reply(200, player);
+  };
+  try {
+    const result = await resolveKickbasePlayerMarketValue("El Oahdi");
+    assert.equal(result.ok, true);
+    assert.equal(result.playerId, "901");
+    assert.equal(result.playerName, "Zakaria El Ouahdi");
+  } finally { globalThis.fetch = old; }
+});
+
+test("unknown typo produces a relevant suggestion without assigning a player", async () => {
+  const old = globalThis.fetch;
+  globalThis.fetch = async url => {
+    const u = new URL(String(url));
+    assert.ok(u.pathname.endsWith("/players/search"), "no market lookup for unconfirmed typo");
+    return reply(200, { it: u.searchParams.get("query").toLowerCase() === "itz"
+      ? [{ pi: "42", fn: "Test", ln: "Tietz", mv: 100 }] : [] });
+  };
+  try {
+    const result = await resolveKickbasePlayerMarketValue("Teitz");
+    assert.equal(result.ok, false);
+    assert.equal(result.code, "AMBIGUOUS");
+    assert.deepEqual(result.suggestions, ["Test Tietz"]);
+  } finally { globalThis.fetch = old; }
+});
+
+test("unrelated single API result and equal full names are never auto-assigned", async () => {
+  const old = globalThis.fetch;
+  try {
+    for (const records of [
+      [{ pi: "1", fn: "Harry", ln: "Kane", mv: 100 }],
+      [{ pi: "2", fn: "Max", ln: "Muster", mv: 100 }, { pi: "3", fn: "Max", ln: "Muster", mv: 100 }],
+    ]) {
+      globalThis.fetch = async url => {
+        assert.ok(new URL(String(url)).pathname.endsWith("/players/search"));
+        return reply(200, { it: records });
+      };
+      const result = await resolveKickbasePlayerMarketValue("Max Muster");
+      assert.equal(result.ok, false);
+      assert.equal(result.code, records.length === 1 ? "NOT_FOUND" : "AMBIGUOUS");
+    }
+  } finally { globalThis.fetch = old; }
+});

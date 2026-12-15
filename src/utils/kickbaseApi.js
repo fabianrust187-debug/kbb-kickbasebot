@@ -114,13 +114,13 @@ function playerScore(player, query) {
 
   if (!q || !full) return 0;
   if (full === q) return 100;
+  const compact = value => value.replace(/ /g, "");
+  if (compact(full) === compact(q)) return 99;
+  if (last && compact(last) === compact(q)) return 95;
   if (last === q) return 96;
   if (first === q) return 90;
-  if (full.startsWith(q) || full.endsWith(q)) return 86;
-
-  const queryTokens = q.split(" ").filter(Boolean);
-  if (queryTokens.length && queryTokens.every(token => full.includes(token))) return 82;
-  if (full.includes(q)) return 78;
+  if (q.length >= 3 && (" " + full + " ").includes(" " + q + " ")) return 86;
+  if (q.length >= 5 && (full.startsWith(q) || full.endsWith(q))) return 78;
 
   return 0;
 }
@@ -319,32 +319,95 @@ function playerSearchQueries(input) {
   });
 }
 
+// Known user-reported spelling; always verify the canonical name in API results.
+const VERIFIED_NAME_ALIASES = new Map([
+  ["el oahdi", "el ouahdi"],
+  ["eloahdi", "el ouahdi"],
+  ["oahdi", "ouahdi"],
+  ["zakaria el oahdi", "zakaria el ouahdi"],
+]);
+
+function editDistance(a, b) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) =>
+    Array.from({ length: b.length + 1 }, (_, j) => i === 0 ? j : j === 0 ? i : 0));
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1,
+        d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+        d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+      }
+    }
+  }
+  return d[a.length][b.length];
+}
+
+function fuzzyScore(player, query) {
+  const q = normalize(query).replace(/ /g, "");
+  if (q.length < 4 || q.length > 80) return 0;
+  const names = [player.name, player.lastName, player.firstName, ...normalize(player.name).split(" ")];
+  const distance = Math.min(...names.map(name => normalize(name).replace(/ /g, ""))
+    .filter(name => name.length >= 4).map(name => editDistance(q, name)));
+  const max = q.length >= 8 ? 2 : 1;
+  return distance <= max ? 70 - distance : 0;
+}
+
+function fallbackQueries(query) {
+  const normalized = normalize(query);
+  const tokens = normalized.split(" ").filter(token => token.length >= 3)
+    .sort((a, b) => b.length - a.length);
+  const fragments = [];
+  for (const token of tokens.slice(0, 3)) {
+    fragments.push(token);
+    if (token.length >= 5) fragments.push(token.slice(0, 3), token.slice(-3));
+    if (token.length >= 6) fragments.push(token.slice(1, 4));
+  }
+  return [...new Set(fragments)].slice(0, 8);
+}
+
 async function searchPlayersWithSpellingVariants(query) {
   const playersById = new Map();
-  for (const spelling of playerSearchQueries(query)) {
-    const found = await searchPlayers(spelling);
-    for (const player of found) {
+  const searched = new Set();
+  const alias = VERIFIED_NAME_ALIASES.get(normalize(query));
+  async function collect(spelling) {
+    const key = spelling.toLowerCase();
+    if (searched.has(key)) return;
+    searched.add(key);
+    for (const player of await searchPlayers(spelling)) {
       if (!playersById.has(player.id)) playersById.set(player.id, player);
     }
+  }
+  for (const spelling of playerSearchQueries(query)) await collect(spelling);
+  if (alias) {
+    await collect(alias);
+    // Some upstream indexes only accept the distinctive surname token.
+    if (![...playersById.values()].some(player => playerScore(player, alias) >= 86)) {
+      await collect(alias.split(" ").at(-1));
+    }
+  }
+  if (![...playersById.values()].some(player =>
+    playerScore(player, query) >= 86 || (alias && playerScore(player, alias) >= 86))) {
+    for (const spelling of fallbackQueries(query)) await collect(spelling);
   }
   return [...playersById.values()];
 }
 
 function choosePlayer(players, query) {
-  const ranked = players
-    .map(player => ({ player, score: playerScore(player, query) }))
-    .filter(entry => entry.score > 0)
-    .sort((a, b) => b.score - a.score);
-
-  if (!ranked.length && players.length === 1) return { player: players[0], ambiguous: false };
-  if (!ranked.length) return { player: null, ambiguous: false };
-
-  const best = ranked[0];
-  const second = ranked[1];
-  if (second && best.score < 100 && second.score >= best.score - 3) {
-    return { player: null, ambiguous: true, suggestions: ranked.slice(0, 5).map(entry => entry.player.name) };
+  const alias = VERIFIED_NAME_ALIASES.get(normalize(query));
+  const ranked = players.map(player => {
+    const direct = playerScore(player, query);
+    const canonical = alias ? playerScore(player, alias) : 0;
+    return { player, score: Math.max(direct, canonical >= 86 ? canonical : 0, fuzzyScore(player, query)) };
+  }).filter(entry => entry.score > 0).sort((a, b) => b.score - a.score);
+  if (!ranked.length) return { player: null, ambiguous: false, suggestions: [] };
+  const best = ranked[0], second = ranked[1];
+  const suggestions = ranked.slice(0, 5).map(entry => entry.player.name);
+  // Only a strong name match (or verified alias) can be automatically saved.
+  // Typo/substring candidates require a fresh exact input, even when unique.
+  // Equal full names with different IDs must also never be guessed.
+  if (best.score < 86 || (second && second.score >= best.score - 5)) {
+    return { player: null, ambiguous: true, suggestions };
   }
-
   return { player: best.player, ambiguous: false };
 }
 
@@ -434,7 +497,7 @@ export async function resolveKickbasePlayerMarketValue(inputName) {
       return {
         ok: false,
         code: "AMBIGUOUS",
-        error: "Spielername ist nicht eindeutig.",
+        error: "Bitte bestätige den gewünschten Spieler durch erneute Eingabe seines vollständigen Namens.",
         suggestions: selected.suggestions || [],
         submittedName,
       };
@@ -445,7 +508,7 @@ export async function resolveKickbasePlayerMarketValue(inputName) {
         ok: false,
         code: "NOT_FOUND",
         error: "Spieler wurde bei Kickbase nicht gefunden.",
-        suggestions: players.slice(0, 5).map(player => player.name),
+        suggestions: selected.suggestions || [],
         submittedName,
       };
     }

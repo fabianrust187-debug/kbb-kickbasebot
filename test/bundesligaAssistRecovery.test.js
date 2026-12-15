@@ -173,3 +173,24 @@ test("ownership recovery must not erase the confirmed late assist", async () => 
   assert.ok(mock.edits.every(edit => edit.allowedMentions?.parse?.length === 0),
     "editing old messages must not ping all managers");
 });
+
+
+test("ESPN keyEvents ordered athletes restore assist without typed roles", () => {
+  const parse = new Function(schedulerSource + "\nreturn goalPeople;")();
+  const item = { type: { text: "Goal" }, athletesInvolved: [
+    { displayName: "Max Mustermann" }, { displayName: "Paul Vorlagenmann" },
+  ] };
+  assert.deepEqual(parse(item, "keyEvents"), { scorer: "Max Mustermann", assist: "Paul Vorlagenmann" });
+  assert.equal(parse(item, "commentary").assist, null);
+  assert.equal(parse({ ...item, ownGoal: true }, "keyEvents").assist, null);
+  assert.equal(parse({ ...item, penaltyKick: true }, "keyEvents").assist, null);
+});
+
+test("explicit ESPN text assist is parsed without appended event metadata", () => {
+  const parse = new Function(schedulerSource + "\nreturn goalPeople;")();
+  assert.equal(parse({
+    type: { text: "Goal" },
+    participants: [{ athlete: { displayName: "Max Mustermann" } }],
+    text: "Goal! Max Mustermann. Assisted by Paul Vorlagenmann.",
+  }, "keyEvents").assist, "Paul Vorlagenmann");
+});
