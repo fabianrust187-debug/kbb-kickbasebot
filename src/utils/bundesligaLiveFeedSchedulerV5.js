@@ -150,6 +150,7 @@ function itemText(item) {
     item?.shortText,
     item?.text,
     item?.description,
+    typeof item?.commentary === "string" ? item.commentary : null,
     item?.type?.text,
     item?.type?.displayName,
     item?.type?.name,
@@ -184,7 +185,7 @@ function participantRole(participant) {
   return normalize(
     typeof type === "string"
       ? type
-      : type?.text ?? type?.name ?? type?.displayName ?? type?.abbreviation ?? participant?.role ?? "",
+      : type?.text ?? type?.name ?? type?.displayName ?? type?.abbreviation ?? participant?.role?.name ?? participant?.role ?? "",
   );
 }
 
@@ -195,7 +196,8 @@ function allEntries(summary, event) {
     ["header", summary?.header?.competitions?.[0]?.details],
     ["details", summary?.details],
     ["competition", competition(event)?.details],
-    ["commentary", summary?.commentary],
+    ["commentary", Array.isArray(summary?.commentary) ? summary.commentary : summary?.commentary?.items],
+    ["commentary", summary?.plays],
   ];
   const result = [];
   let index = 0;
@@ -267,7 +269,7 @@ function fieldAssist(item) {
   return null;
 }
 
-function goalPeople(item) {
+function goalPeople(item, source) {
   const list = participants(item);
   let scorer = list.find(participant => {
     const role = participantRole(participant);
@@ -277,6 +279,17 @@ function goalPeople(item) {
 
   const assistParticipant = list.find(participant => participantRole(participant).includes("assist")) || null;
   const raw = itemText(item);
+  // ESPN keyEvents can carry ordered athletes without any role labels:
+  // scorer first, assist second. Never use this for generic participants,
+  // substitutions, penalties or own goals.
+  const ordered = Array.isArray(item?.athletesInvolved) ? item.athletesInvolved : [];
+  const orderedAssist = source === "keyEvents" && ordered.length === 2
+    && ordered.every(p => !participantRole(p))
+    && !item?.ownGoal && !item?.penalty && !item?.penaltyKick
+    && !/own goal|penalty/i.test(raw)
+    && normalize(participantName(ordered[0])) === normalize(participantName(scorer))
+    && normalize(participantName(ordered[0])) !== normalize(participantName(ordered[1]))
+    ? participantName(ordered[1]) : null;
   let scorerName = participantName(scorer);
   if (!scorerName) {
     const match = raw.match(/^\s*([^,.]+?)\s+Goal/i);
@@ -285,7 +298,9 @@ function goalPeople(item) {
 
   return {
     scorer: cleanEventPlayerName(scorerName),
-    assist: participantName(assistParticipant) || fieldAssist(item) || parseAssist(raw),
+    assist: participantName(assistParticipant) || fieldAssist(item)
+      || [item?.text, item?.description, item?.commentary, item?.shortText].map(parseAssist).find(Boolean)
+      || orderedAssist || null,
   };
 }
 
@@ -301,7 +316,7 @@ function goalActions(summary, event) {
     const isGoal = item?.scoringPlay === true || rawType === "goal" || rawType.includes("goal scored");
     if (!isGoal || item?.shootout === true) continue;
 
-    const people = goalPeople(item);
+    const people = goalPeople(item, entry.source);
     const m = minute(item?.clock?.displayValue ?? item?.clock);
     const teamId = String(item?.team?.id ?? "").trim() || null;
     const scorerKey = normalize(people.scorer);
@@ -343,10 +358,19 @@ function goalActions(summary, event) {
 
   for (const entry of entries) {
     const raw = itemText(entry.item);
-    const assist = fieldAssist(entry.item) || parseAssist(raw);
-    if (!assist) continue;
-    const m = minute(entry.item?.clock?.displayValue ?? entry.item?.clock);
-    const sameMinute = [...groups.values()].filter(group => group.m.display === m.display);
+    const item = entry.item;
+    const assist = fieldAssist(item)
+      || [item?.text, item?.description, item?.commentary, item?.shortText].map(parseAssist).find(Boolean);
+    // A shot or chance in the same minute is not evidence for a goal assist.
+    if (!assist || !(item?.scoringPlay === true || /\bgoal\b/i.test(raw) && !/goal kick|no goal|disallowed|goal cancelled/i.test(raw))) continue;
+    const m = minute(item?.clock?.displayValue ?? item?.clock ?? item?.time?.displayValue);
+    if (!m.valid) continue;
+    const teamId = String(item?.team?.id ?? "").trim();
+    const sameMinute = [...groups.values()].filter(group => group.m.display === m.display
+      && !group.ownGoal && !group.penalty
+      && (!teamId || !group.teamId || group.teamId === teamId)
+      && normalize(assist) !== normalize(group.people.scorer)
+      && (item?.scoringPlay === true || normalize(raw).includes(normalize(group.people.scorer))));
     if (sameMinute.length !== 1) continue;
     if (!sameMinute[0].people.assist) sameMinute[0].people.assist = assist;
   }
@@ -804,6 +828,7 @@ async function processGuild(guild) {
     let espnSummaryFailures = 0;
     let scoreboardGoalCount = 0;
     const espnVerifiedAssists = new Map();
+    const espnGoalKeys = new Set();
 
     for (const event of games) {
       const eventId = String(event?.id || "").trim();
@@ -830,9 +855,10 @@ async function processGuild(guild) {
       // Use a score-and-club-specific identity across providers. A late ESPN
       // assist can enrich an earlier OpenLigaDB goal without duplicates.
       for (const action of current) {
-        if (action.kind !== "goal" || action.ownGoal || !action.assist) continue;
+        if (action.kind !== "goal") continue;
         const semantic = semanticActionKey(event, action);
-        if (semantic) espnVerifiedAssists.set(semantic, { event, action });
+        if (semantic) espnGoalKeys.add(semantic);
+        if (semantic && !action.ownGoal && action.assist) espnVerifiedAssists.set(semantic, { event, action });
       }
       const firstObservation = !state.initializedEvents.has(eventId);
       state.initializedEvents.add(eventId);
@@ -905,6 +931,8 @@ async function processGuild(guild) {
         for (const { event, action } of fromOpenLiga) {
           const semantic = semanticActionKey(event, action);
           if (state.seen.has(action.key) || (semantic && state.seen.has(semantic))) continue;
+          // Prefer the richer ESPN goal already queued for settling.
+          if (semantic && espnGoalKeys.has(semantic)) continue;
           const verifiedAssist = semantic ? espnVerifiedAssists.get(semantic)?.action?.assist : null;
           if (!action.ownGoal && verifiedAssist) action.assist = verifiedAssist;
           ready.push({ event, action });
