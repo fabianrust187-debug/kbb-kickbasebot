@@ -66,4 +66,13 @@ jobs:
             const code=line.match(/\bHTTP (\d{3})\b|\b(Unknown Channel|Missing Permissions|Missing Access|Invalid Form Body|AbortError|fetch failed)\b/i);
             console.log('HEALTH tickerError='+(ref?'undefined identifier '+ref[1]:prop?'missing '+prop[1]+' property '+prop[2]:code?(code[1]||code[2]):'unclassified'));
           }
+          for(const [name,re] of [['espn',patterns.scoreboardError],['openliga',patterns.fallbackError],['summary',patterns.summaryError]]) {
+            const counts={};
+            for(const line of lines.filter(l=>re.test(l))) {
+              const m=line.match(/\bHTTP (\d{3})\b|\b(ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ETIMEDOUT|ECONNRESET|UND_ERR_CONNECT_TIMEOUT|fetch failed|This operation was aborted|certificate has expired|unable to verify the first certificate|socket hang up)\b/i);
+              const category=m?(m[1]?'HTTP '+m[1]:m[2].toLowerCase()):'unclassified';
+              counts[category]=(counts[category]||0)+1;
+            }
+            console.log('HEALTH '+name+'ErrorTypes='+JSON.stringify(counts));
+          }
           JS
