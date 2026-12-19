@@ -1,0 +1,58 @@
+name: KBB – test and deploy to Discloud
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'test/**'
+      - 'scripts/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'discloud.config'
+      - '.github/workflows/discloud-deploy.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Serialize production updates; never interrupt an in-flight commit.
+concurrency:
+  group: kbb-discloud-production
+  cancel-in-progress: false
+
+jobs:
+  test-and-deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Check out the exact requested commit
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install runtime dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Syntax and regression tests (no production secrets)
+        run: |
+          find src scripts test -name '*.js' -o -name '*.mjs' | xargs -r -n1 node --check
+          npm test
+          python3 -m unittest discover -s test -p 'test_discloud_package.py'
+      - name: Build code-only update ZIP
+        run: python3 scripts/package-discloud.py --output "$RUNNER_TEMP/kbb-deploy.zip" --commit "$GITHUB_SHA"
+      - name: Verify commit is still current main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')
+          test "$head" = "$GITHUB_SHA" || { echo 'A newer main commit exists; refusing stale deployment.'; exit 1; }
+      - name: Deploy exact tested code and verify Discord ready
+        env:
+          DISCLOUD_TOKEN: ${{ secrets.DISCLOUD_TOKEN }}
+          DISCLOUD_API_TOKEN: ${{ secrets.DISCLOUD_API_TOKEN }}
+        run: node scripts/deploy-discloud.mjs "$RUNNER_TEMP/kbb-deploy.zip" "$GITHUB_SHA"

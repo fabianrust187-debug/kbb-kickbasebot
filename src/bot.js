@@ -1,4 +1,5 @@
 import "dotenv/config";
+import { readFileSync } from "node:fs";
 import {
   Client,
   Events,
@@ -41,9 +42,11 @@ const commands = new Map([
 client.once(Events.ClientReady, async () => {
   console.log(`✅ KBB Bot logged in as ${client.user.tag}`);
 
+  let startupHealthy = true;
   try {
     await registerConfiguredCommands(client);
   } catch (err) {
+    startupHealthy = false;
     console.error("❌ Slash command registration failed:", err?.message || err);
   }
 
@@ -69,6 +72,7 @@ client.once(Events.ClientReady, async () => {
   try {
     await installLivetickerNotificationSendGuard(client);
   } catch (error) {
+    startupHealthy = false;
     console.error(`❌ Liveticker notification guard startup: ${error?.message || error}`);
   }
 
@@ -76,6 +80,7 @@ client.once(Events.ClientReady, async () => {
     startKickbaseTransferFeedScheduler(client);
     console.log(`💸 Automatic Kickbase transfer feed scheduler started in liveticker ${LIVETICKER_CHANNEL_ID}.`);
   } catch (error) {
+    startupHealthy = false;
     console.error(`❌ Kickbase transfer feed startup: ${error?.message || error}`);
   }
 
@@ -84,6 +89,7 @@ client.once(Events.ClientReady, async () => {
     startBundesligaLiveFeedSchedulerV5(client);
     console.log(`⚽ Bundesliga live feed V5 scheduler started in liveticker ${LIVETICKER_CHANNEL_ID}.`);
   } catch (error) {
+    startupHealthy = false;
     console.error(`❌ Bundesliga live feed V5 startup: ${error?.stack || error}`);
   }
 
@@ -94,6 +100,14 @@ client.once(Events.ClientReady, async () => {
   });
 
   console.log("🧪 Kickbase diagnostics routes active.");
+  // Generated only in the code-only release archive. A ready marker ties
+  // runtime verification to this exact tested Git commit, not old logs.
+  try {
+    const release = JSON.parse(readFileSync(new URL("./release-info.json", import.meta.url), "utf8"));
+    if (startupHealthy && /^\d+\.\d+\.\d+$/.test(release.version) && /^[0-9a-f]{40}$/.test(release.commit)) {
+      console.log(`KBB_DEPLOY_READY version=${release.version} commit=${release.commit}`);
+    }
+  } catch { /* manual deployments may not contain release-info.json */ }
 });
 
 client.on(Events.GuildCreate, async (guild) => {
@@ -188,3 +202,4 @@ if (!process.env.DISCORD_TOKEN) {
 }
 
 client.login(process.env.DISCORD_TOKEN);
+

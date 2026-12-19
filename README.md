@@ -150,3 +150,21 @@ Lokale JSON-Dateien dienen als schnelle Laufzeitablage. Da Hosting-Deploys lokal
 
 Historische Top-5-Werte können über `/kbb top5-history` wieder aufgerufen werden.
 
+
+## Automatisches Discloud-Deployment
+
+Der Workflow **KBB – test and deploy to Discloud** läuft bei Codeänderungen auf `main`
+oder manuell über GitHub Actions. Einmalig unter
+[Repository Actions Secrets](https://github.com/fabianrust187-debug/kbb-kickbasebot/settings/secrets/actions)
+den Discloud-API-Token als Repository Secret `DISCLOUD_TOKEN` hinterlegen (alternativ
+`DISCLOUD_API_TOKEN`). Das ist nicht der Discord-Bot-Token. Keine Zugangsdaten in
+Dateien, Commits oder Chats einfügen.
+
+Der Workflow prüft Syntax und Regressionstests ohne Produktionszugang, baut ein ZIP
+nur aus Programmcode und Abhängigkeitsdateien und aktualisiert ausschließlich die
+bestehende Discloud-App `1522263294826774610`. Laufzeit-JSONs und Environment-Dateien
+sind ausgeschlossen. Er prüft anschließend einen neuen Online-Prozess und dessen
+Discord-Ready-Meldung mit exaktem Git-Commit. Bei fehlendem Secret, fehlgeschlagenen
+Tests oder nicht verifizierbarem Neustart wird der Lauf nicht als erfolgreich markiert.
+Ein bereits akzeptiertes Update wird bei einem unklaren Ergebnis nicht automatisch
+wiederholt. Bestehende Discord-Datenwiederherstellung bleibt unverändert.
