@@ -4,17 +4,26 @@ on:
     branches: [main]
     paths: ['.github/workflows/discloud-health.yml']
   workflow_dispatch:
+  workflow_run:
+    workflows: ['KBB – test and deploy to Discloud']
+    branches: [main]
+    types: [completed]
 permissions:
   contents: read
 jobs:
   health:
+    if: github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main')
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 5
     steps:
+      - name: Allow the normal ticker polls and ownership grace to finish
+        if: github.event_name == 'workflow_run'
+        run: sleep 85
       - name: Read current status and sanitized ticker health (no writes)
         env:
           DISCLOUD_TOKEN: ${{ secrets.DISCLOUD_TOKEN }}
           DISCLOUD_API_TOKEN: ${{ secrets.DISCLOUD_API_TOKEN }}
+          EXPECTED_COMMIT: ${{ github.event.workflow_run.head_sha }}
         run: |
           node --input-type=module <<'JS'
           const token = process.env.DISCLOUD_TOKEN || process.env.DISCLOUD_API_TOKEN;
@@ -74,5 +83,19 @@ jobs:
               counts[category]=(counts[category]||0)+1;
             }
             console.log('HEALTH '+name+'ErrorTypes='+JSON.stringify(counts));
+          }
+          const expected = process.env.EXPECTED_COMMIT;
+          if (/^[0-9a-f]{40}$/.test(expected || '')) {
+            const source = lines.filter(l=>l.includes('KBB_TICKER_SOURCE_OK commit='+expected+' '));
+            const posts = lines.filter(l=>l.includes('KBB_TICKER_POST_OK commit='+expected+' '));
+            console.log('HEALTH currentSourcePolls='+source.length);
+            console.log('HEALTH currentPosts='+posts.length);
+            console.log('HEALTH currentGoalPosts='+posts.filter(l=>l.includes('kind=goal')).length);
+            console.log('HEALTH currentAssistPosts='+posts.filter(l=>l.includes('kind=goal assist=1')).length);
+            for (const line of source.slice(-3)) {
+              const m=line.match(/date=(\d{8}) games=(\d+) goals=(\d+) assists=(\d+) fallback=(\d+)/);
+              if(m) console.log('HEALTH currentSourceCounts='+m.slice(1).join(','));
+            }
+            if (!source.length || !/^online$/i.test(String(status.container))) throw Error('New ticker source poll not verified');
           }
           JS

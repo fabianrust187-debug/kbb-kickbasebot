@@ -168,3 +168,12 @@ Discord-Ready-Meldung mit exaktem Git-Commit. Bei fehlendem Secret, fehlgeschlag
 Tests oder nicht verifizierbarem Neustart wird der Lauf nicht als erfolgreich markiert.
 Ein bereits akzeptiertes Update wird bei einem unklaren Ergebnis nicht automatisch
 wiederholt. Bestehende Discord-Datenwiederherstellung bleibt unverändert.
+
+Der Bundesliga-Ticker bevorzugt den öffentlichen ESPN-Web-Endpunkt und nutzt den
+bisherigen ESPN-Endpunkt bei Ausfällen; HTTP 403/429 werden mit einer kurzen
+Abfragepause behandelt. OpenLigaDB fragt zunächst den kompakten aktuellen
+Spieltag ab und prüft das Datum, bevor bei Bedarf die Saisonabfrage erfolgt.
+Vorlagen ohne bestätigte Quelle werden nicht erfunden. Der separate Health-Workflow
+prüft nach dem Deployment über reine Status-/Log-Lesezugriffe auch die neue
+Datenquellenabfrage und zählt die tatsächlich gesendeten Ereignisse, ohne
+Zugangsdaten oder rohe Produktionslogs offenzulegen.

@@ -105,6 +105,7 @@ client.once(Events.ClientReady, async () => {
   try {
     const release = JSON.parse(readFileSync(new URL("./release-info.json", import.meta.url), "utf8"));
     if (startupHealthy && /^\d+\.\d+\.\d+$/.test(release.version) && /^[0-9a-f]{40}$/.test(release.commit)) {
+      process.env.KBB_RELEASE_COMMIT = release.commit;
       console.log(`KBB_DEPLOY_READY version=${release.version} commit=${release.commit}`);
     }
   } catch { /* manual deployments may not contain release-info.json */ }

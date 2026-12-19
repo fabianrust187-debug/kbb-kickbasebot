@@ -17,8 +17,13 @@ import {
 } from "./managerAliases.js";
 
 const ESPN_LEAGUE = "ger.1";
-const SCOREBOARD_BASE = `https://site.api.espn.com/apis/site/v2/sports/soccer/${ESPN_LEAGUE}/scoreboard`;
-const SUMMARY_BASE = `https://site.api.espn.com/apis/site/v2/sports/soccer/${ESPN_LEAGUE}/summary`;
+// Both are publicly accessible ESPN site endpoints. Prefer the web service
+// when the original endpoint returns a provider error at the hosting site.
+const ESPN_HOSTS = ["site.web.api.espn.com", "site.api.espn.com"];
+const SCOREBOARD_BASE = `https://${ESPN_HOSTS[0]}/apis/site/v2/sports/soccer/${ESPN_LEAGUE}/scoreboard`;
+const SUMMARY_BASE = `https://${ESPN_HOSTS[0]}/apis/site/v2/sports/soccer/${ESPN_LEAGUE}/summary`;
+const espnBlockedUntil = new Map();
+const ESPN_BACKOFF_MS = 5 * 60_000;
 const CHANNEL_ID = process.env.KBB_GOAL_CHANNEL_ID || "1522249187666952254";
 const POLL_MS = Math.max(20_000, Number(process.env.KBB_GOAL_FEED_INTERVAL_MS || 30_000));
 const TIMEOUT_MS = Math.max(3_000, Number(process.env.KBB_GOAL_FEED_TIMEOUT_MS || 10_000));
@@ -100,11 +105,47 @@ async function fetchJson(url) {
       signal: controller.signal,
       headers: { Accept: "application/json" },
     });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if (!response.ok) {
+      const error = new Error(`HTTP ${response.status}`);
+      error.status = response.status;
+      throw error;
+    }
     return await response.json();
   } finally {
     clearTimeout(timeout);
   }
+}
+
+
+async function fetchEspnJson(url) {
+  const failures = [];
+  for (const host of ESPN_HOSTS) {
+    if ((espnBlockedUntil.get(host) || 0) > Date.now()) {
+      failures.push(host + ": cooldown");
+      continue;
+    }
+    const candidate = new URL(url);
+    candidate.hostname = host;
+    try {
+      const json = await fetchJson(candidate.toString());
+      if (!json || typeof json !== "object" || Array.isArray(json)
+        || (candidate.pathname.endsWith("/scoreboard") && !Array.isArray(json.events))) {
+        throw new Error("Invalid ESPN response");
+      }
+      espnBlockedUntil.delete(host);
+      return json;
+    } catch (error) {
+      // Do not hammer a provider returning Forbidden or rate limits.
+      if (error?.status === 403 || error?.status === 429) espnBlockedUntil.set(host, Date.now() + ESPN_BACKOFF_MS);
+      failures.push(host + ": " + (error?.message || "request failed"));
+    }
+  }
+  throw new Error(failures.join("; ") || "No ESPN endpoint available");
+}
+
+function releaseCommit() {
+  const commit = String(process.env.KBB_RELEASE_COMMIT || "");
+  return /^[0-9a-f]{40}$/.test(commit) ? commit : "local";
 }
 
 function competition(event) {
@@ -826,7 +867,7 @@ async function processGuild(guild) {
 
     let board;
     try {
-      board = await fetchJson(scoreboardUrl());
+      board = await fetchEspnJson(scoreboardUrl());
       state.lastPollError = null;
     } catch (error) {
       // ESPN network outages are not a reason to suppress all Bundesliga goals.
@@ -845,6 +886,8 @@ async function processGuild(guild) {
     let espnParsedGoals = 0;
     let espnSummaryFailures = 0;
     let scoreboardGoalCount = 0;
+    let fallbackGoalCount = 0;
+    let fallbackPollOk = false;
     const espnVerifiedAssists = new Map();
     const espnGoalKeys = new Set();
 
@@ -860,7 +903,7 @@ async function processGuild(guild) {
         if (Number.isInteger(reportedScore) && reportedScore > 0) scoreboardGoalCount += reportedScore;
       }
 
-      const summary = await fetchJson(summaryUrl(eventId)).catch(error => {
+      const summary = await fetchEspnJson(summaryUrl(eventId)).catch(error => {
         espnSummaryFailures++;
         console.warn(`⚠️ Bundesliga V5 summary ${eventId} unavailable; using scoreboard match details where available: ${error?.message || error}`);
         // The ESPN scoreboard embeds match event details on some games.
@@ -959,12 +1002,23 @@ async function processGuild(guild) {
         if (added) {
           console.warn(`🏟️ Bundesliga V5 OpenLigaDB fallback: ${added} missing goal(s), ESPN games=${games.length}, ESPN goals=${espnParsedGoals}/${scoreboardGoalCount}, summaryErrors=${espnSummaryFailures}`);
         }
+        fallbackGoalCount = fromOpenLiga.length;
+        fallbackPollOk = true;
         state.lastFallbackGoals = fromOpenLiga.length;
         state.lastFallbackError = null;
       } catch (error) {
         state.lastFallbackError = error?.message || String(error);
         console.warn(`⚠️ Bundesliga V5 OpenLigaDB fallback unavailable: ${state.lastFallbackError}`);
       }
+    }
+
+    // A successful network request is not sufficient if reported goals could
+    // not be parsed. Emit a version-specific operational marker for health.
+    const completeEspn = Boolean(board) && (games.length > 0 || fallbackPollOk) && espnParsedGoals >= scoreboardGoalCount && espnSummaryFailures === 0;
+    const fallbackRecovered = fallbackPollOk && fallbackGoalCount > 0;
+    if ((completeEspn || fallbackRecovered) && (!state.lastSourceHealthAt || Date.now() - state.lastSourceHealthAt >= 60_000)) {
+      state.lastSourceHealthAt = Date.now();
+      console.log(`KBB_TICKER_SOURCE_OK commit=${releaseCommit()} date=${berlinDate()} games=${games.length} goals=${espnParsedGoals} assists=${espnVerifiedAssists.size} fallback=${fallbackGoalCount}`);
     }
 
     const assistCorrections = [...espnVerifiedAssists.entries()].filter(([semantic, value]) => {
@@ -1073,6 +1127,7 @@ async function processGuild(guild) {
       });
       if (!sent) continue;
 
+      console.log(`KBB_TICKER_POST_OK commit=${releaseCommit()} kind=${action.kind} assist=${action.assist ? 1 : 0}`);
       state.seen.add(action.key);
       if (semantic) {
         state.seen.add(semantic);
@@ -1142,7 +1197,7 @@ export async function diagnoseBundesligaLiveFeed(guildId = null) {
 
   let board;
   try {
-    board = await fetchJson(scoreboardUrl());
+    board = await fetchEspnJson(scoreboardUrl());
   } catch (error) {
     report.errors.push(`ESPN scoreboard: ${error?.message || error}`);
     return report;
@@ -1170,7 +1225,7 @@ export async function diagnoseBundesligaLiveFeed(guildId = null) {
       report.eligibleGames++;
       let summary;
       try {
-        summary = await fetchJson(summaryUrl(eventId));
+        summary = await fetchEspnJson(summaryUrl(eventId));
         item.summaryOk = true;
       } catch (error) {
         report.matchSummariesFailed++;

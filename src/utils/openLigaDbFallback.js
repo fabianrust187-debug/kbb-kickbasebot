@@ -92,9 +92,15 @@ export function parseOpenLigaDbGoals(matches, dateYmd) {
 export async function fetchOpenLigaDbGoals(dateYmd, fetchJson) {
   const season = bundesligaSeasonStart(dateYmd);
   if (cached?.dateYmd === dateYmd && cached.expiresAt > Date.now()) return cached.events;
-  // One request for the entire season, at most once per 3 minutes.
-  // Avoid relying on /getcurrentgroup, which can be stale during matchdays.
-  const matches = await fetchJson(`${BASE}/getmatchdata/bl1/${season}`);
+  // Cache recognized fixtures for at most three minutes; verify the date.
+  // The compact current matchday endpoint is a much smaller request and
+  // remains useful when the full season response returns a server error.
+  let matches;
+  try {
+    const current = await fetchJson(`${BASE}/getmatchdata/bl1`);
+    if (Array.isArray(current) && current.some(match => matchDateYmd(match) === dateYmd)) matches = current;
+  } catch { /* full-season fallback below */ }
+  if (!matches) matches = await fetchJson(`${BASE}/getmatchdata/bl1/${season}`);
   if (!Array.isArray(matches)) throw new Error("OpenLigaDB returned invalid Bundesliga match data");
   const events = parseOpenLigaDbGoals(matches, dateYmd);
   cached = { dateYmd, expiresAt: Date.now() + CACHE_MS, events };
@@ -130,3 +136,4 @@ export function semanticGoalKey(dateYmd, homeName, awayName, score) {
   if (!/^\d{8}$/.test(dateYmd) || !/^\d+:\d+$/.test(String(score || ""))) return null;
   return `KBBGOALSEM:${dateYmd}:${canonicalBundesligaClub(homeName)}:${canonicalBundesligaClub(awayName)}:${score}`;
 }
+
