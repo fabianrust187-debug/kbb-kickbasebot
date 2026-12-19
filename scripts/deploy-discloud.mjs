@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-export const APP_ID = '1522263294826774610';
+export const APP_ID = '1783032439068';
 const BASE = `https://api.discloud.app/v2/app/${APP_ID}`;
 const MAX_POLLS = 24;
 

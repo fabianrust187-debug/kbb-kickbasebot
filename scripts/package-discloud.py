@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
-APP_ID = "1522263294826774610"
+APP_ID = "1783032439068"
 
 
 def package(root: Path, output: Path, commit: str) -> list[str]:
