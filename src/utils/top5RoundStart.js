@@ -1,11 +1,12 @@
 import { getGuildSettings } from "./guildSettings.js";
 import { cleanupTop5SubmitButtons, ensureTop5SubmitButton } from "./top5Button.js";
-import { shouldStartScheduledTop5Round } from "./top5ScheduleGate.js";
+import { shouldStartScheduledTop5Round, isTop5WinterResetPaused, TOP5_WINTER_RESET_MESSAGE } from "./top5ScheduleGate.js";
 import { resetTop5Round } from "./top5Store.js";
 
 const DEFAULT_TOP5_CHANNEL_ID = process.env.TOP5_CHANNEL_ID || "1522249357179617331";
 
 export async function startTop5Round(guild, actor = null, { source = "manual", channelId = null, now = new Date() } = {}) {
+  if (isTop5WinterResetPaused(now)) return { ok: false, skipped: true, reason: "winter-reset", error: TOP5_WINTER_RESET_MESSAGE };
   const settings = getGuildSettings(guild.id);
   const resolvedChannelId = channelId || settings.top5ChannelId || DEFAULT_TOP5_CHANNEL_ID;
   const channel = await guild.channels.fetch(resolvedChannelId).catch(() => null);
@@ -74,3 +75,4 @@ export async function startTop5Round(guild, actor = null, { source = "manual", c
     button,
   };
 }
+

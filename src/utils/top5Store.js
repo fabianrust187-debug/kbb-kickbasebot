@@ -495,7 +495,7 @@ export function closeTop5Round(guildId, actor = null, reason = "complete") {
   }
 
   const now = new Date().toISOString();
-  round.completedAt = round.completedAt || now;
+  if (reason !== "winter-reset") round.completedAt = round.completedAt || now;
   round.closedAt = now;
   round.closedBy = actor?.id || null;
   round.closeReason = reason || "complete";
@@ -536,3 +536,4 @@ export function resetTop5Round(guildId, actor = null) {
   if (!write(data)) return { ok: false, error: "Top-5-Runde konnte nicht zurückgesetzt werden." };
   return { ok: true, archivedRound: oldRound, activeRound: data[guildId].activeRound };
 }
+

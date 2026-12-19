@@ -1,3 +1,4 @@
+import { isTop5WinterResetPaused, TOP5_WINTER_RESET_MESSAGE } from "./top5ScheduleGate.js";
 import { PermissionFlagsBits } from "discord.js";
 import { buildErrorEmbed, buildSuccessEmbed } from "./embeds.js";
 import { getGuildSettings } from "./guildSettings.js";
@@ -25,6 +26,7 @@ export async function runTop5ResetWithUi(interaction) {
     return interaction.reply({ embeds: [buildErrorEmbed("Du brauchst Manage Server oder Administrator.")], ephemeral: true });
   }
 
+  if (isTop5WinterResetPaused()) return interaction.reply({ content: TOP5_WINTER_RESET_MESSAGE, ephemeral: true });
   await interaction.deferReply({ ephemeral: true });
 
   const result = resetTop5Round(interaction.guildId, interaction.user);
@@ -60,3 +62,4 @@ export async function runTop5ResetWithUi(interaction) {
     )],
   });
 }
+

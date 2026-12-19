@@ -20,6 +20,7 @@ Discord Bot für die **187 KICKBASEBANDE** Kickbase-Liga.
 - `/kbb setup` — relevante Discord-Channels konfigurieren
 - automatische Top-5-Fristprüfung jeden **Dienstag um 22:00 Uhr (Europe/Berlin)** nach einem regulären Bundesliga-Spieltag
 - **Länderspielpause November 2026:** kein Rundenstart am Freitag, 13.11.; nächste Runde Freitag, **20.11.2026, 20:00 Uhr**, mit Abgabefrist **Dienstag, 24.11.2026, 22:00 Uhr**. Der Rundenstart wird in dieser Woche durch den offiziell bestätigten Spielplan abgesichert.
+- **Winter-Reset 2026/27:** Keine Top-5-Abgabe für Spieltag 14 (18.–20.12.) und während der Pause. Neue Runde zum 15. Spieltag am **08.01.2027, 20:00 Uhr**; Frist **12.01.2027, 22:00 Uhr** (Europe/Berlin). Bestehende Abgaben bleiben in der Historie; keine Fristprüfung oder Nachfriststrafen für die ausgesetzte Runde.
 - Discord-basierte Wiederherstellung von Managerliste und Top-5-Daten nach Deploys
 - read-only Kickbase-Anbindung für Spielerauflösung und Marktwert-Snapshots
 
@@ -148,3 +149,4 @@ src/
 Lokale JSON-Dateien dienen als schnelle Laufzeitablage. Da Hosting-Deploys lokale Dateien ersetzen können, spiegelt der Bot wichtige Manager- und Top-5-Daten zusätzlich über seine eigenen Discord-Nachrichten. Das ermöglicht eine automatische Wiederherstellung nach Updates.
 
 Historische Top-5-Werte können über `/kbb top5-history` wieder aufgerufen werden.
+

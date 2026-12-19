@@ -194,3 +194,37 @@ test("explicit ESPN text assist is parsed without appended event metadata", () =
     text: "Goal! Max Mustermann. Assisted by Paul Vorlagenmann.",
   }, "keyEvents").assist, "Paul Vorlagenmann");
 });
+
+
+test("ESPN roleless goal participants are recognized in header and nested commentary even when goal text is missing", () => {
+  const api = new Function(schedulerSource + "\nreturn { goalPeople, allEntries };")();
+  const item = { type: { text: "Goal - Header" }, scoringPlay: true, participants: [
+    { athlete: { displayName: "Dayot Upamecano" } }, { athlete: { displayName: "Tom Bischof" } },
+  ] };
+  assert.equal(api.goalPeople(item, "keyEvents").assist, "Tom Bischof");
+  assert.equal(api.goalPeople(item, "header").assist, "Tom Bischof");
+  const [entry] = api.allEntries({ commentary: [{ time: { displayValue: "66'" }, play: item }] }, {});
+  assert.equal(entry.source, "commentaryPlay");
+  assert.equal(entry.item.clock.displayValue, "66'");
+  assert.equal(api.goalPeople(entry.item, entry.source).assist, "Tom Bischof");
+  assert.equal(api.goalPeople({ ...item, penaltyKick: true }, "header").assist, null);
+  assert.equal(api.goalPeople({ ...item, ownGoal: true }, "keyEvents").assist, null);
+  assert.equal(api.goalPeople({ ...item, scoringPlay: false, type: { text: "Shot" } }, "commentaryPlay").assist, null);
+});
+
+test("commentary-only header goal retains assist and chronological score when scoreboard omits the period", async () => {
+  const { advanceBundesligaGoalScore } = await import("../src/utils/bundesligaGoalScore.js");
+  const crypto = await import("node:crypto");
+  const parse = new Function("crypto", "advanceBundesligaGoalScore", schedulerSource + "\nreturn goalActions;")(crypto, advanceBundesligaGoalScore);
+  const game = { id: "test", competitions: [{ competitors: [
+    { id: "home", homeAway: "home", team: { displayName: "Heimteam" } },
+    { id: "away", homeAway: "away", team: { displayName: "Gastteam" } },
+  ], details: [
+    { scoringPlay: true, type: { text: "Goal - Header" }, team: { id: "home" }, clock: { displayValue: "66'" }, athletesInvolved: [{ displayName: "Spieler Zwei" }] },
+  ] }] };
+  const result = parse({ commentary: [
+    { play: { type: { text: "Goal - Header" }, team: { displayName: "Heimteam" }, period: { number: 2 }, clock: { displayValue: "66'" }, participants: [{ athlete: { displayName: "Spieler Zwei" } }, { athlete: { displayName: "Vorlage Zwei" } }] } },
+    { play: { type: { text: "Goal" }, team: { displayName: "Heimteam" }, period: { number: 1 }, clock: { displayValue: "13'" }, participants: [{ athlete: { displayName: "Spieler Eins" } }, { athlete: { displayName: "Vorlage Eins" } }] } },
+  ] }, game);
+  assert.deepEqual(result.map(x => [x.minute, x.scorer, x.assist, x.score]), [["13", "Spieler Eins", "Vorlage Eins", "1:0"], ["66", "Spieler Zwei", "Vorlage Zwei", "2:0"]]);
+});

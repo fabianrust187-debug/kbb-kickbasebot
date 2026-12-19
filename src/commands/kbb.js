@@ -14,7 +14,7 @@ import { getGuildSettings, setGuildSettings } from "../utils/guildSettings.js";
 import { addManager, getManagers, removeManager } from "../utils/managerStore.js";
 import { formatMarketValue } from "../utils/kickbaseApi.js";
 import { finalizeTop5RoundIfComplete, getMissingTop5Managers, getRoundDeadline, publishMissingTop5 } from "../utils/top5Deadline.js";
-import { getUpcomingVerifiedTop5Schedule } from "../utils/top5ScheduleGate.js";
+import { getUpcomingVerifiedTop5Schedule, isTop5WinterResetPaused, isTop5WinterResetRound, TOP5_WINTER_RESET_MESSAGE } from "../utils/top5ScheduleGate.js";
 import { getDurableTop5History } from "../utils/top5History.js";
 import {
   correctTop5WithMarketValue,
@@ -231,6 +231,7 @@ function buildTop5StatusEmbed(interaction) {
   const managers = getManagers(interaction.guildId);
   const activeRound = getTop5Round(interaction.guildId);
   const upcoming = getUpcomingVerifiedTop5Schedule();
+  if (upcoming?.reason === "winter-reset") return buildKbbEmbed({ title: "⏸️ Top-5-Abgabe pausiert", description: TOP5_WINTER_RESET_MESSAGE });
   const currentDeadline = getRoundDeadline(interaction.guildId);
   const deadlineLines = (activeRound?.closedAt && upcoming) || (!activeRound && upcoming)
     ? [
@@ -325,6 +326,7 @@ async function runName(interaction) {
 }
 
 async function runTop5(interaction) {
+  if (isTop5WinterResetPaused() || isTop5WinterResetRound(getTop5Round(interaction.guildId))) return interaction.reply({ content: TOP5_WINTER_RESET_MESSAGE, ephemeral: true });
   if (!interaction.guildId) return interaction.reply({ embeds: [buildErrorEmbed("Nur auf einem Server nutzbar.")], ephemeral: true });
   const top5ChannelId = getTop5ChannelId(interaction.guildId);
   if (!isTop5Channel(interaction)) return interaction.reply({ content: `❌ Top-5-Abgaben sind nur in <#${top5ChannelId}> möglich.`, ephemeral: true });
@@ -444,6 +446,7 @@ async function runTop5Missing(interaction) {
 }
 
 async function runTop5Befreien(interaction) {
+  if (isTop5WinterResetPaused() || isTop5WinterResetRound(getTop5Round(interaction.guildId))) return interaction.reply({ content: TOP5_WINTER_RESET_MESSAGE, ephemeral: true });
   if (!interaction.guildId || !interaction.guild) {
     return interaction.reply({ embeds: [buildErrorEmbed("Nur auf einem Server nutzbar.")], ephemeral: true });
   }
@@ -625,6 +628,7 @@ async function runTop5Correct(interaction) {
 }
 
 async function runTop5Reset(interaction) {
+  if (isTop5WinterResetPaused()) return interaction.reply({ content: TOP5_WINTER_RESET_MESSAGE, ephemeral: true });
   if (!interaction.guildId) return interaction.reply({ embeds: [buildErrorEmbed("Nur auf einem Server nutzbar.")], ephemeral: true });
   if (!hasManageServerPermission(interaction)) return interaction.reply({ embeds: [buildErrorEmbed("Du brauchst Manage Server oder Administrator.")], ephemeral: true });
   const result = resetTop5Round(interaction.guildId, interaction.user);
@@ -964,3 +968,4 @@ export default {
     return false;
   },
 };
+

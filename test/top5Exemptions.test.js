@@ -5,10 +5,19 @@ import os from "node:os";
 import path from "node:path";
 
 // Isolate the round/roster JSON files. Never touch production league data.
+// This regression is about a regular round, not the season-specific reset.
+// Freeze the test clock so running during the winter break is deterministic.
+const RealDate = globalThis.Date;
+class RegularRoundDate extends RealDate {
+  constructor(...args) { super(...(args.length ? args : ["2026-12-12T12:00:00+01:00"])); }
+  static now() { return new RealDate("2026-12-12T12:00:00+01:00").getTime(); }
+}
+globalThis.Date = RegularRoundDate;
 const originalCwd = process.cwd();
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "kbb-top5-exemptions-"));
 process.chdir(tmp);
 after(() => {
+  globalThis.Date = RealDate;
   process.chdir(originalCwd);
   fs.rmSync(tmp, { recursive: true, force: true });
 });
@@ -136,3 +145,4 @@ test("cannot exempt somebody who already submitted or is not on the roster", () 
   assert.equal(exemptTop5Manager(guildId, "100000000000000999", admin).code, "NOT_A_MANAGER");
   assert.equal(getTop5Exemptions(guildId).length, 0);
 });
+

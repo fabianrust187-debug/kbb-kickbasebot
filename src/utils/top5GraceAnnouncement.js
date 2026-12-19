@@ -1,3 +1,4 @@
+import { isTop5WinterResetPaused, isTop5WinterResetRound, isTop5WinterResetDeadline, TOP5_WINTER_RESET_MESSAGE } from "./top5ScheduleGate.js";
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, PermissionFlagsBits } from "discord.js";
 import { getGuildSettings } from "./guildSettings.js";
 import { getMissingTop5Managers } from "./top5Deadline.js";
@@ -222,6 +223,7 @@ export function buildTop5GraceAnnouncement(result, guildId, top5ChannelId, previ
 
 export async function ensureTop5GraceAnnouncementButton(guild, now = new Date()) {
   const round = getTop5Round(guild.id);
+  if (isTop5WinterResetPaused(now) || isTop5WinterResetRound(round)) return { ok: true, skipped: true, reason: "winter-reset" };
   if (!round) return { ok: true, skipped: true, reason: "no-round" };
   const state = getMissingTop5Managers(guild.id, ACTIVE_MANAGER_TARGET, now);
   if (!state.deadlinePassed || !state.failed.length || !state.rosterComplete
@@ -399,6 +401,7 @@ export async function handleTop5GraceAnnouncementButton(interaction) {
   await interaction.deferReply({ ephemeral: true });
   const now = new Date();
   const clickedDeadline = interaction.customId.slice(PREFIX.length);
+  if (isTop5WinterResetDeadline(clickedDeadline)) { await interaction.editReply(TOP5_WINTER_RESET_MESSAGE); return true; }
   let result = getMissingTop5Managers(interaction.guildId, ACTIVE_MANAGER_TARGET, now);
   const localIsValid = Boolean(getTop5Round(interaction.guildId)
     && result.deadlinePassed && result.rosterComplete
@@ -581,3 +584,4 @@ export function startTop5GraceAnnouncementScheduler(client) {
   setTimeout(() => run().catch(() => null), 15_000);
   return setInterval(() => run().catch(() => null), 60_000);
 }
+

@@ -76,3 +76,21 @@ test("Friday 20 Nov round deadline is Tuesday 24 Nov 2026 at 22:00 Berlin", asyn
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+
+test("winter reset bypasses Bundesliga fixtures until 8 January, then starts without HTTP", async () => {
+  const previous = globalThis.fetch;
+  globalThis.fetch = () => { throw Error("No network needed"); };
+  try {
+    for (const date of ["2026-12-18T20:00:00+01:00", "2026-12-19T16:00:00+01:00", "2026-12-22T21:59:00+01:00", "2026-12-25T20:00:00+01:00", "2027-01-01T20:00:00+01:00"]) {
+      const result = await shouldStartScheduledTop5Round(new Date(date));
+      assert.equal(result.shouldStart, false);
+      assert.equal(result.reason, "winter-reset");
+    }
+    assert.equal(getUpcomingVerifiedTop5Schedule(new Date("2027-01-08T19:59:59+01:00")).nextSubmissionDeadline, "12.01.2027, 22:00 Uhr");
+    assert.equal(getUpcomingVerifiedTop5Schedule(new Date("2027-01-08T20:00:00+01:00")), null);
+    const start = await shouldStartScheduledTop5Round(new Date("2027-01-08T20:00:00+01:00"));
+    assert.equal(start.shouldStart, true);
+    assert.equal(start.reason, "official-bundesliga-matchday-15");
+  } finally { globalThis.fetch = previous; }
+});

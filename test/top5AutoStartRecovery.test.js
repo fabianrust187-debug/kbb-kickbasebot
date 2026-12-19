@@ -1,3 +1,4 @@
+import { isTop5WinterResetPaused, isTop5WinterResetRound, TOP5_WINTER_RESET_MESSAGE } from "../src/utils/top5ScheduleGate.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -39,7 +40,7 @@ test("OpenLigaDB verifies other Bundesliga windows when ESPN returns empty games
       ok: true,
       json: async () => value.includes("openligadb")
         ? [{
-          matchDateTime: "2027-01-08T20:30:00",
+          matchDateTime: "2027-01-22T20:30:00",
           team1: { teamName: "Hamburger SV" },
           team2: { teamName: "Schalke 04" },
         }]
@@ -50,7 +51,7 @@ test("OpenLigaDB verifies other Bundesliga windows when ESPN returns empty games
     "process", "fetch", "URL", "AbortController", "setTimeout", "clearTimeout", "Intl",
     gateSource + "\nreturn shouldStartScheduledTop5Round;",
   )({ env: {} }, fakeFetch, URL, AbortController, setTimeout, clearTimeout, Intl);
-  const result = await gate(new Date("2027-01-09T12:00:00+01:00"));
+  const result = await gate(new Date("2027-01-23T12:00:00+01:00"));
   assert.equal(result.ok, true);
   assert.equal(result.shouldStart, true);
   assert.equal(result.reason, "bundesliga-matchday-openligadb");
@@ -104,6 +105,7 @@ function createFixture() {
   };
   const stubs = {
     process: { env: {} }, ACTIVE_MANAGER_TARGET: 13,
+    isTop5WinterResetPaused, isTop5WinterResetRound, TOP5_WINTER_RESET_MESSAGE,
     getGuildSettings: () => settings,
     setGuildSettings: (_, changes) => {
       settings = { ...settings, ...changes };
@@ -223,4 +225,16 @@ test("a durable Friday marker restores stale local state without sending a secon
   await fixture.scheduler.checkRegularRoundStart(fixture.guild, fixture.now);
   assert.equal(fixture.resetCount(), 1);
   assert.equal(fixture.started(), 0);
+});
+
+
+test("winter reset skips an already-started December round before Discord recovery", async () => {
+  const f = createFixture();
+  f.setRound({ id: "dec18", createdAt: "2026-12-18T20:01:00+01:00", closedAt: "2026-12-19T13:00:00+01:00", submissions: { manager: { createdAt: "2026-12-18T21:00:00+01:00" } }, exemptions: {} });
+  const result = await f.scheduler.checkRegularRoundStart(f.guild, new Date("2026-12-19T14:00:00+01:00"));
+  assert.equal(result.reason, "winter-reset");
+  assert.equal(f.started(), 0);
+  assert.equal(f.resetCount(), 0);
+  assert.equal(f.buttons(), 0);
+  assert.ok(f.round().submissions.manager);
 });

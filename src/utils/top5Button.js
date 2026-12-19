@@ -1,3 +1,4 @@
+import { isTop5WinterResetPaused, isTop5WinterResetRound, TOP5_WINTER_RESET_MESSAGE } from "./top5ScheduleGate.js";
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle } from "discord.js";
 import { getTop5Round } from "./top5Store.js";
 
@@ -47,6 +48,7 @@ export async function cleanupTop5SubmitButtons(guild, { channelId } = {}) {
 
 export async function ensureTop5SubmitButton(guild, { channelId } = {}) {
   const round = getTop5Round(guild.id);
+  if (isTop5WinterResetPaused() || isTop5WinterResetRound(round)) return { ok: false, error: TOP5_WINTER_RESET_MESSAGE };
   if (!round?.id) return { ok: false, error: "Keine aktive Top-5-Runde." };
 
   const channel = await guild.channels.fetch(channelId).catch(() => null);
@@ -107,3 +109,4 @@ export async function ensureTop5SubmitButton(guild, { channelId } = {}) {
     cleaned: cleanup.length,
   };
 }
+

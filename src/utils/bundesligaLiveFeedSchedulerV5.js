@@ -204,7 +204,16 @@ function allEntries(summary, event) {
   for (const [source, list] of sources) {
     if (!Array.isArray(list)) continue;
     for (const item of list) {
-      if (item && typeof item === "object") result.push({ item, source, index: index++ });
+      if (!item || typeof item !== "object") continue;
+      // ESPN's live commentary wraps the typed event in `play`; its outer
+      // row carries the display clock and narrative. Parse the actual play,
+      // not a generic shot or a later VAR comment as a separate goal.
+      if (source === "commentary" && item.play && typeof item.play === "object") {
+        result.push({ item: { ...item.play, text: item.play.text || item.text,
+          clock: item.play.clock || item.time }, source: "commentaryPlay", index: index++ });
+      } else {
+        result.push({ item, source, index: index++ });
+      }
     }
   }
   return result;
@@ -213,6 +222,7 @@ function allEntries(summary, event) {
 function sourceScore(source) {
   if (source === "scoringPlays") return 70;
   if (source === "keyEvents") return 60;
+  if (source === "commentaryPlay") return 45;
   if (source === "header") return 50;
   if (source === "details") return 40;
   if (source === "competition") return 30;
@@ -240,9 +250,9 @@ function stableKey(eventId, kind, identity) {
 function parseAssist(raw) {
   const text = String(raw || "");
   const patterns = [
-    /assisted\s+by\s+([^.;]+)/i,
-    /assist(?:ed)?\s*(?:by|:)\s*([^.;]+)/i,
-    /vorlage\s*(?:von|:)\s*([^.;]+)/i,
+    /assisted\s+by\s+(.+?)(?:[.;](?:\s|$)|$)/i,
+    /assist(?:ed)?\s*(?:by|:)\s*(.+?)(?:[.;](?:\s|$)|$)/i,
+    /vorlage\s*(?:von|:)\s*(.+?)(?:[.;](?:\s|$)|$)/i,
   ];
   for (const pattern of patterns) {
     const match = text.match(pattern);
@@ -279,11 +289,14 @@ function goalPeople(item, source) {
 
   const assistParticipant = list.find(participant => participantRole(participant).includes("assist")) || null;
   const raw = itemText(item);
-  // ESPN keyEvents can carry ordered athletes without any role labels:
-  // scorer first, assist second. Never use this for generic participants,
-  // substitutions, penalties or own goals.
-  const ordered = Array.isArray(item?.athletesInvolved) ? item.athletesInvolved : [];
-  const orderedAssist = source === "keyEvents" && ordered.length === 2
+  // Verified on the 18 Dec Bundesliga ESPN match summary: keyEvents and
+  // header details both have two roleless participants in scorer/assist
+  // order. Typed commentary plays use the same structure. Only accept this
+  // for explicitly identified goals from these sources (not generic shots).
+  const ordered = Array.isArray(item?.participants) && item.participants.length
+    ? item.participants : Array.isArray(item?.athletesInvolved) ? item.athletesInvolved : [];
+  const typedGoal = item?.scoringPlay === true || /^goal(?:\s*-|$)/i.test(String(item?.type?.text || ""));
+  const orderedAssist = ["keyEvents", "header", "commentaryPlay"].includes(source) && typedGoal && ordered.length === 2
     && ordered.every(p => !participantRole(p))
     && !item?.ownGoal && !item?.penalty && !item?.penaltyKick
     && !/own goal|penalty/i.test(raw)
@@ -298,7 +311,8 @@ function goalPeople(item, source) {
 
   return {
     scorer: cleanEventPlayerName(scorerName),
-    assist: participantName(assistParticipant) || fieldAssist(item)
+    assist: item?.ownGoal || item?.penalty || item?.penaltyKick || /own goal|penalty/i.test(raw)
+      ? null : participantName(assistParticipant) || fieldAssist(item)
       || [item?.text, item?.description, item?.commentary, item?.shortText].map(parseAssist).find(Boolean)
       || orderedAssist || null,
   };
@@ -308,17 +322,20 @@ function goalActions(summary, event) {
   const eventId = String(event?.id || "event");
   const entries = allEntries(summary, event);
   const groups = new Map();
+  const matchTeams = teams(event);
 
   for (const entry of entries) {
     const item = entry.item;
     const rawType = normalize(item?.type?.text ?? item?.type?.name ?? item?.type?.displayName ?? "");
     const rawText = normalize(itemText(item));
-    const isGoal = item?.scoringPlay === true || rawType === "goal" || rawType.includes("goal scored");
+    const isGoal = item?.scoringPlay === true || rawType === "goal" || /^goal\s*-/i.test(String(item?.type?.text || "")) || rawType.includes("goal scored");
     if (!isGoal || item?.shootout === true) continue;
 
     const people = goalPeople(item, entry.source);
     const m = minute(item?.clock?.displayValue ?? item?.clock);
-    const teamId = String(item?.team?.id ?? "").trim() || null;
+    const nameKey = normalize(item?.team?.displayName || item?.team?.name);
+    const namedTeam = nameKey && [matchTeams.home, matchTeams.away].filter(team => normalize(team.name) === nameKey);
+    const teamId = String(item?.team?.id ?? "").trim() || (namedTeam?.length === 1 ? namedTeam[0].id : null);
     const scorerKey = normalize(people.scorer);
     const identity = `${m.display}|${scorerKey || teamId || rawText}`;
     const candidate = {
@@ -353,6 +370,7 @@ function goalActions(summary, event) {
     richer.ownGoal = richer.ownGoal || poorer.ownGoal;
     richer.penalty = richer.penalty || poorer.penalty;
     if (!richer.teamId && poorer.teamId) richer.teamId = poorer.teamId;
+    if (!richer.period && poorer.period) richer.period = poorer.period;
     groups.set(identity, richer);
   }
 
@@ -376,10 +394,10 @@ function goalActions(summary, event) {
   }
 
   const ordered = [...groups.entries()].sort((a, b) =>
-    sortValue(a[1].m, a[1].period, a[1].entry.index)
-      - sortValue(b[1].m, b[1].period, b[1].entry.index));
-
-  const matchTeams = teams(event);
+    // Soccer clocks are absolute match minutes; header/scoreboard events
+    // occasionally omit period. Never sort a 66th-minute goal before 13'.
+    sortValue(a[1].m, 0, a[1].entry.index)
+      - sortValue(b[1].m, 0, b[1].entry.index));
   let scoreState = { home: 0, away: 0 };
 
   return ordered.map(([identity, group]) => {
@@ -400,7 +418,7 @@ function goalActions(summary, event) {
       kind: "goal",
       playerName: group.people.scorer,
       scorer: group.people.scorer,
-      assist: group.ownGoal ? null : group.people.assist || null,
+      assist: group.ownGoal || group.penalty || normalize(group.people.assist) === normalize(group.people.scorer) ? null : group.people.assist || null,
       score: updated.verified ? `${updated.home}:${updated.away}` : "?:?",
       minute: group.m.display,
       ownGoal: group.ownGoal,
@@ -1180,3 +1198,4 @@ export function startBundesligaLiveFeedSchedulerV5(client) {
   console.log(`⚽ Bundesliga live feed V5 ready: channel=${CHANNEL_ID}, interval=${POLL_MS}ms, goal-settle=${GOAL_SETTLE_MS}ms, injury-settle=${INJURY_SETTLE_MS}ms`);
   return setInterval(() => run().catch(() => null), POLL_MS);
 }
+

@@ -1,3 +1,4 @@
+import { isTop5WinterResetPaused, isTop5WinterResetRound, TOP5_WINTER_RESET_MESSAGE } from "./top5ScheduleGate.js";
 import { ACTIVE_MANAGER_TARGET } from "./activeManagerRoster.js";
 import { getGuildSettings, setGuildSettings } from "./guildSettings.js";
 import { getManagers } from "./managerStore.js";
@@ -75,7 +76,7 @@ function currentRegularWindowFriday(parts) {
 
 export function getRoundDeadline(guildId) {
   const round = getTop5Round(guildId);
-  if (!round?.createdAt) return null;
+  if (!round?.createdAt || isTop5WinterResetRound(round)) return null;
 
   const created = berlinParts(new Date(round.createdAt));
   const weekday = WEEKDAY_INDEX[created.weekday] ?? 0;
@@ -232,6 +233,9 @@ async function postRoundStartMarker(channel) {
 }
 
 export async function publishMissingTop5(guild, { automatic = false, resetAfter = false, now = new Date() } = {}) {
+  if (isTop5WinterResetPaused(now) || isTop5WinterResetRound(getTop5Round(guild.id))) {
+    return { ok: false, skipped: true, error: TOP5_WINTER_RESET_MESSAGE };
+  }
   const settings = getGuildSettings(guild.id);
   const target = DEFAULT_TARGET;
   const result = getMissingTop5Managers(guild.id, target, now);
@@ -285,6 +289,7 @@ async function hasRoundCompletionMarker(channel, botId) {
 }
 
 export async function finalizeTop5RoundIfComplete(guild, { now = new Date(), source = "scheduler" } = {}) {
+  if (isTop5WinterResetPaused(now) || isTop5WinterResetRound(getTop5Round(guild.id))) return { ok: true, skipped: true, reason: "winter-reset" };
   const target = DEFAULT_TARGET;
   const result = getMissingTop5Managers(guild.id, target, now);
   const submissions = result.submissions;
@@ -388,6 +393,7 @@ async function hasDeadlineMarker(channel, deadlineDateKey, botId) {
 }
 
 async function checkDeadline(guild, now = new Date()) {
+  if (isTop5WinterResetPaused(now) || isTop5WinterResetRound(getTop5Round(guild.id))) return;
   if (getTop5Round(guild.id)?.closedAt) return;
 
   const parts = berlinParts(now);
@@ -458,7 +464,7 @@ async function hasRegularStartMarker(channel, fridayDateKey, botId) {
 // After ephemeral hosting restarts, recovery may synthesize a fresh round
 // containing old submissions dated before the Friday window.
 export function isCurrentTop5WindowRound(round, fridayDateKey) {
-  if (!round) return false;
+  if (!round || isTop5WinterResetRound(round)) return false;
   const start = `${fridayDateKey}T20:00`;
   const created = new Date(round.createdAt || 0);
   if (!Number.isFinite(created.getTime()) || localMinuteKey(berlinParts(created)) < start) {
@@ -478,6 +484,33 @@ export function isCurrentTop5WindowRound(round, fridayDateKey) {
 }
 
 export async function checkRegularRoundStart(guild, now = new Date()) {
+  // Before any Discord-marker recovery, invalidate a round that may have
+  // already started on 18 Dec. Keep its submissions and market values.
+  if (isTop5WinterResetPaused(now)) {
+    const round = getTop5Round(guild.id);
+    if (isTop5WinterResetRound(round) && !round.closedAt) {
+      const closed = closeTop5Round(guild.id, guild.client.user, "winter-reset");
+      if (!closed.ok) return closed;
+    }
+    const settings = getGuildSettings(guild.id);
+    const channelId = settings.top5ChannelId || DEFAULT_TOP5_CHANNEL_ID;
+    await cleanupTop5SubmitButtons(guild, { channelId }).catch(() => null);
+    // Publish a single clarification in the existing Top-5 channel. The
+    // marker in Discord survives a hosting restart; do not ping managers.
+    if (!settings.top5WinterResetNotice2026) {
+      const channel = await guild.channels.fetch(channelId).catch(() => null);
+      if (channel?.isTextBased?.() && channel.messages?.fetch) {
+        const recent = await channel.messages.fetch({ limit: 100 }).catch(() => null);
+        if (recent) {
+          const marker = "KBB_TOP5_WINTER_RESET_2026";
+          const found = [...recent.values()].find(m => m.author?.id === guild.client.user?.id && String(m.content || "").includes(marker));
+          const notice = found || await channel.send({ content: `## ⏸️ Top-5-Abgabe ausgesetzt\n${TOP5_WINTER_RESET_MESSAGE}\n-# ${marker}`, allowedMentions: { parse: [] } }).catch(() => null);
+          if (notice) setGuildSettings(guild.id, { top5WinterResetNotice2026: notice.id });
+        }
+      }
+    }
+    return { ok: true, skipped: true, reason: "winter-reset" };
+  }
   const parts = berlinParts(now);
   const friday = currentRegularWindowFriday(parts);
   if (!friday) return { ok: true, skipped: true, reason: "outside-window" };
@@ -590,7 +623,7 @@ export async function checkRegularRoundStart(guild, now = new Date()) {
 
 async function cleanupOutsideRegularWindow(guild, now = new Date()) {
   const parts = berlinParts(now);
-  if (currentRegularWindowFriday(parts)) return;
+  if (currentRegularWindowFriday(parts) && !isTop5WinterResetPaused(now)) return;
 
   const settings = getGuildSettings(guild.id);
   const channelId = settings.top5ChannelId || DEFAULT_TOP5_CHANNEL_ID;
@@ -640,3 +673,4 @@ export function startTop5DeadlineScheduler(client) {
   initialize().catch(() => null);
   return setInterval(() => run().catch(() => null), 60_000);
 }
+

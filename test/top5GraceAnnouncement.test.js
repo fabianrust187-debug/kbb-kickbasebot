@@ -1,3 +1,4 @@
+import { isTop5WinterResetPaused, isTop5WinterResetRound, isTop5WinterResetDeadline, TOP5_WINTER_RESET_MESSAGE } from "../src/utils/top5ScheduleGate.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -94,6 +95,7 @@ function fixture() {
     parseTop5ExemptionMessage,
     getTop5Round: () => round,
     ACTIVE_MANAGER_TARGET: 13,
+    isTop5WinterResetPaused, isTop5WinterResetRound, isTop5WinterResetDeadline, TOP5_WINTER_RESET_MESSAGE,
     process: { env: {} }, Date: MockDate, Intl,
     setTimeout, setInterval,
     console: { log: () => {}, warn: () => {}, error: () => {} },
@@ -383,3 +385,4 @@ test("deleted incorrect announcement: re-click publishes a new 3m Kas123 fine us
   await f.api.handleTop5GraceAnnouncementButton(f.interaction);
   assert.equal(f.announcements.length, 1, "a second click must never re-ping @everyone");
 });
+

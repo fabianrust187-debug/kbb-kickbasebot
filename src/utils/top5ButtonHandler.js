@@ -1,3 +1,4 @@
+import { isTop5WinterResetPaused, isTop5WinterResetRound, TOP5_WINTER_RESET_MESSAGE } from "./top5ScheduleGate.js";
 import { ACTIVE_MANAGER_TARGET } from "./activeManagerRoster.js";
 import {
   ActionRowBuilder,
@@ -89,6 +90,10 @@ export async function handleTop5Button(interaction) {
 
   const clickedRoundId = interaction.customId.slice(TOP5_BUTTON_PREFIX.length);
   const activeRound = getTop5Round(interaction.guildId);
+  if (isTop5WinterResetPaused() || isTop5WinterResetRound(activeRound)) {
+    await interaction.reply({ content: TOP5_WINTER_RESET_MESSAGE, ephemeral: true });
+    return true;
+  }
   if (!activeRound?.id) {
     await interaction.reply({ content: "🔄 Aktuell ist keine Top-5-Runde geöffnet.", ephemeral: true });
     return true;
@@ -167,6 +172,10 @@ export async function handleTop5ButtonModal(interaction) {
   }
 
   const activeRound = getTop5Round(interaction.guildId);
+  if (isTop5WinterResetPaused() || isTop5WinterResetRound(activeRound)) {
+    await interaction.reply({ content: TOP5_WINTER_RESET_MESSAGE, ephemeral: true });
+    return true;
+  }
   if (!activeRound?.id || activeRound.id !== roundId) {
     await interaction.reply({ content: "🔄 Diese Top-5-Runde wurde inzwischen beendet. Bitte nutze den aktuellen Button im Channel.", ephemeral: true });
     return true;
@@ -227,3 +236,4 @@ export async function handleTop5ButtonModal(interaction) {
   });
   return true;
 }
+

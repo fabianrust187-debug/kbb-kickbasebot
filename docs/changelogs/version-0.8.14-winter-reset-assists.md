@@ -1,0 +1,6 @@
+# KBB Bot v0.8.14 – Winter-Reset & ESPN-Vorlagen
+
+- Spieltag 14 ist von der Abgabepflicht ausgenommen; keine automatische oder manuelle neue Runde vom 18.12.2026, 20:00 Uhr bis 08.01.2027, 20:00 Uhr (Berlin). Bereits begonnene ausgesetzte Runden werden ohne Strafen geschlossen. Gespeicherte Einträge und ursprüngliche Marktwerte werden nicht gelöscht; eine einmalige Mitteilung erklärt die Pause im Top-5-Kanal.
+- Wiederaufnahme: Spieltag 15 am 08.01.2027, 20:00 Uhr; nächste Frist Dienstag, 12.01.2027, 22:00 Uhr. Frühere reguläre Strafdaten bleiben unberührt. Terminquelle: https://media.bundesliga-gruppe.de/sites/2/2026/11/6dGjDeP9_BL_Spieltage-12-18.pdf
+- ESPN bleibt Hauptquelle. Live-Kommentare mit `play`, bestätigte Rollen/Teilnehmer aus `keyEvents`/Header, Kopfballtore und absolute Spielminute werden korrekt ausgewertet. Eigentore und Elfmeter erhalten keine geratenen Vorlagen. OpenLigaDB bleibt Ersatzquelle für Tore; nachgewiesene spätere Vorlagen ergänzen bestehende Meldungen ohne Duplikate.
+- Live-Quellenprüfung: Bayern–Bremen, 18.12.2026, ESPN event 401884700; zwei Tore, beide Vorlagen aus vollständiger Zusammenfassung, Header-only, Commentary-only und KeyEvents ohne Text korrekt erkannt. Es wurden keine produktiven Discord-Nachrichten zu Testzwecken gesendet.

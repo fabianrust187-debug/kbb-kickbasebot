@@ -14,7 +14,27 @@ const VERIFIED_FRIDAY_WINDOWS = new Map([
   // Dec 11–13, 2026. Preserve these windows when ESPN is unavailable.
   ["2026-12-04", { shouldStart: true, fixtureCount: 9, reason: "official-bundesliga-matchday-12" }],
   ["2026-12-11", { shouldStart: true, fixtureCount: 9, reason: "official-bundesliga-matchday-13" }],
+  ["2027-01-08", { shouldStart: true, fixtureCount: 9, reason: "official-bundesliga-matchday-15" }],
 ]);
+
+// League-specific winter reset: matchday 14 is exempt, independently of
+// whether Bundesliga fixtures exist. The first new round is matchday 15.
+const RESET_START = Date.parse("2026-12-18T20:00:00+01:00");
+const RESET_RESUME = Date.parse("2027-01-08T20:00:00+01:00");
+export const TOP5_WINTER_RESET_MESSAGE = "Wegen des Winter-Resets ist keine Top-5-Abgabe erforderlich. Nächste Runde: 08.01.2027, 20:00 Uhr; Frist: 12.01.2027, 22:00 Uhr.";
+
+export function isTop5WinterResetPaused(now = new Date()) {
+  const time = new Date(now).getTime();
+  return time >= RESET_START && time < RESET_RESUME;
+}
+
+export function isTop5WinterResetRound(round) {
+  return Boolean(round && (round.closeReason === "winter-reset" || isTop5WinterResetPaused(round.createdAt)));
+}
+
+export function isTop5WinterResetDeadline(dateKey) {
+  return ["2026-12-22", "2026-12-29", "2027-01-05"].includes(dateKey);
+}
 
 const cache = new Map();
 
@@ -54,6 +74,11 @@ function dateKey(parts) {
 // Display hint for the currently verified break. This does not open a round
 // or overwrite the active round's actual deadline.
 export function getUpcomingVerifiedTop5Schedule(now = new Date()) {
+  if (isTop5WinterResetPaused(now)) return {
+    reason: "winter-reset",
+    nextRoundStart: "08.01.2027, 20:00 Uhr",
+    nextSubmissionDeadline: "12.01.2027, 22:00 Uhr",
+  };
   const currentKey = dateKey(berlinParts(now));
   const berlinHour = berlinParts(now).hour;
   if (currentKey < "2026-11-09"
@@ -147,6 +172,7 @@ export async function shouldStartScheduledTop5Round(now = new Date()) {
   }
 
   const fridayKey = dateKey(friday);
+  if (isTop5WinterResetPaused(now)) return { ok: true, shouldStart: false, fridayKey, fixtureCount: 0, reason: "winter-reset" };
   const verified = VERIFIED_FRIDAY_WINDOWS.get(fridayKey);
   if (verified) {
     return { ok: true, fridayKey, ...verified };
@@ -222,3 +248,4 @@ export async function shouldStartScheduledTop5Round(now = new Date()) {
   cache.set(fridayKey, { result, expiresAt: Date.now() + ttl });
   return result;
 }
+

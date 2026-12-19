@@ -1,5 +1,12 @@
 # KBB Kickbase Bot — Changelog
 
+## Version 0.8.14 — Winter-Reset und ESPN-Vorlagen
+
+- Top-5-Pause: 18.12.2026, 20 Uhr bis 08.01.2027, 20 Uhr; erste Frist 12.01.2027, 22 Uhr (Berlin).
+- Keine Fristprüfung, Nachfriststrafe oder Abgabe während des Resets; bisherige Abgaben und Historie bleiben erhalten.
+- ESPN-Originalquelle: unbeschriftete Torschützen/Vorlagen-Teilnehmer in bestätigten Torereignissen, verschachtelte Kommentare, Kopfballtore und korrekte Reihenfolge bei fehlender Halbzeit ausgewertet. OpenLigaDB bleibt Tor-Ersatzquelle ohne erfundene Vorlagen.
+- Tests und Prüfumfang: siehe `docs/changelogs/version-0.8.14-winter-reset-assists.md`.
+
 ## Version 0.8.5 — November-Länderspielpause / Top-5-Termine
 
 - Der offizielle DFB-Spielplan wird für die November-Pause 2026 als datierter Schutz berücksichtigt: **kein** automatischer Top-5-Start am **13.11.2026**.
@@ -250,3 +257,4 @@ Each new resolved submission stores:
 - Starting capital: Team + 50 Mio
 - Entry fee: 20 €
 - Communication: Discord server
+

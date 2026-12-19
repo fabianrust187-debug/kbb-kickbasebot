@@ -1,3 +1,4 @@
+import { isTop5WinterResetPaused, isTop5WinterResetRound, TOP5_WINTER_RESET_MESSAGE } from "./top5ScheduleGate.js";
 import { formatMarketValue, resolveKickbasePlayerMarketValue } from "./kickbaseApi.js";
 import { isTop5DeadlinePassed } from "./top5Deadline.js";
 import {
@@ -11,6 +12,7 @@ import {
 } from "./top5Store.js";
 
 export async function submitTop5WithMarketValue(guildId, user, inputName, target) {
+  if (isTop5WinterResetPaused() || isTop5WinterResetRound(getTop5Round(guildId))) return { ok: false, code: "ROUND_PAUSED", error: TOP5_WINTER_RESET_MESSAGE };
   const exempt = getTop5ExemptionForUser(guildId, user?.id);
   if (exempt) {
     return { ok: false, code: "EXEMPT", error: "Du bist in dieser Runde von der Top-5-Abgabe befreit." };
@@ -69,6 +71,7 @@ export async function submitTop5WithMarketValue(guildId, user, inputName, target
         late,
       };
 
+  if (isTop5WinterResetPaused() || isTop5WinterResetRound(getTop5Round(guildId))) return { ok: false, code: "ROUND_PAUSED", error: TOP5_WINTER_RESET_MESSAGE };
   const result = addTop5Submission(
     guildId,
     user,
@@ -185,3 +188,4 @@ export function formatTop5SubmissionLine(userId, submission) {
 export function formatTop5Entry(entry) {
   return `**${entry.playerName}** — MW: **${formatMarketValue(entry.marketValue)}**`;
 }
+
