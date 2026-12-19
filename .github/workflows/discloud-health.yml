@@ -1,0 +1,69 @@
+name: KBB – read-only Discloud health
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/discloud-health.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  health:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Read current status and sanitized ticker health (no writes)
+        env:
+          DISCLOUD_TOKEN: ${{ secrets.DISCLOUD_TOKEN }}
+          DISCLOUD_API_TOKEN: ${{ secrets.DISCLOUD_API_TOKEN }}
+        run: |
+          node --input-type=module <<'JS'
+          const token = process.env.DISCLOUD_TOKEN || process.env.DISCLOUD_API_TOKEN;
+          if (!token) throw Error('Missing Discloud secret');
+          const id = '1783032439068';
+          async function get(suffix) {
+            const response = await fetch('https://api.discloud.app/v2/app/'+id+suffix, {
+              headers: {'api-token':token, Accept:'application/json'}, redirect:'error',
+              signal:AbortSignal.timeout(20000)
+            });
+            if (!response.ok) throw Error('Discloud read '+suffix+': HTTP '+response.status);
+            const data = await response.json();
+            if (data.status !== 'ok' || String(data.apps?.id)!==id) throw Error('Discloud identity/read failed');
+            return data.apps;
+          }
+          const status=await get('/status');
+          console.log('HEALTH online='+/^online$/i.test(String(status.container)));
+          if (typeof status.startedAt==='string' && Number.isFinite(Date.parse(status.startedAt))) console.log('HEALTH started='+new Date(status.startedAt).toISOString());
+          const terminal=(await get('/logs')).terminal;
+          const logs=String(terminal?.big || terminal?.small || '');
+          const lines=logs.split(/\r?\n/).slice(-2000);
+          const patterns={
+            discordReady:/KBB Bot logged in/,
+            releaseReady:/KBB_DEPLOY_READY/,
+            tickerStartup:/Bundesliga live feed V5 scheduler started/,
+            recovery:/Bundesliga V5 recovery:/,
+            poll:/Bundesliga V5 poll: date=/,
+            backfill:/Bundesliga V5 backfill/,
+            scoreboardError:/ESPN scoreboard unavailable/,
+            summaryError:/Bundesliga V5 summary .* unavailable/,
+            fallbackError:/OpenLigaDB fallback unavailable/,
+            ownershipWait:/Bundesliga V5 waiting for Kickbase owners/,
+            degraded:/Bundesliga V5 DEGRADED/,
+            tickerSend:/✅ Bundesliga V5 (goal|card|injury):/,
+            postError:/Bundesliga V5 post failed/,
+            pollError:/Bundesliga V5 poll failed/,
+            transferError:/Kickbase transfer feed .*?(?:failed|error|unavailable)/i,
+            startupError:/Bundesliga live feed V5 startup:/,
+            memoryError:/heap out of memory|ENOMEM|OOMKilled|SIGKILL/i,
+          };
+          for(const [key,re] of Object.entries(patterns)) console.log('HEALTH '+key+'='+lines.filter(line=>re.test(line)).length);
+          for(const line of lines.filter(l=>patterns.poll.test(l)).slice(-3)) {
+            const m=line.match(/date=(\d{8}), games=(\d+), live=(\d+), completed=(\d+), pendingOwnerEdits=(\d+)/);
+            if(m) console.log('HEALTH pollCounts='+m.slice(1).join(','));
+          }
+          for(const line of lines.filter(l=>patterns.pollError.test(l)||patterns.postError.test(l)||patterns.startupError.test(l)).slice(-10)) {
+            const ref=line.match(/\b([A-Za-z_$][\w$]{0,80}) is not defined\b/);
+            const prop=line.match(/Cannot read properties of (undefined|null) \(reading '([A-Za-z_$][\w$]{0,80})'\)/);
+            const code=line.match(/\bHTTP (\d{3})\b|\b(Unknown Channel|Missing Permissions|Missing Access|Invalid Form Body|AbortError|fetch failed)\b/i);
+            console.log('HEALTH tickerError='+(ref?'undefined identifier '+ref[1]:prop?'missing '+prop[1]+' property '+prop[2]:code?(code[1]||code[2]):'unclassified'));
+          }
+          JS
