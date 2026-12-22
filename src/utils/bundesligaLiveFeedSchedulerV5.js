@@ -46,6 +46,16 @@ const states = new Map();
 const runningGuilds = new Set();
 const managerMapCache = new Map();
 
+// League contexts arrive from bot.js (see leagueContext.js). State and the
+// running guard are keyed by guild + league so a second league on the same
+// server gets a fully separate feed instance. Without a context, every key
+// and channel below falls back to the historical Liga-1 behaviour. This is
+// intentionally self-contained (no import) because the recovery tests load
+// this file in isolation.
+function feedKey(guildId, league) {
+  return `${guildId}:${league?.key || "liga1"}`;
+}
+
 function normalize(value) {
   return String(value || "")
     .normalize("NFD")
@@ -673,11 +683,11 @@ function addConfirmedAssistToMessage(original, action, ownership, managerMap) {
   return { embed: { ...previousEmbed, description: revised }, assist: action.assist };
 }
 
-async function ownershipWithTimeout() {
+async function ownershipWithTimeout(league = null) {
   let timer;
   try {
     return await Promise.race([
-      getReliableKickbaseOwnership(),
+      getReliableKickbaseOwnership(league ? { league } : {}),
       new Promise(resolve => {
         timer = setTimeout(() => resolve({
           ok: false,
@@ -736,7 +746,7 @@ function semanticActionKey(event, action) {
   return semanticGoalKey(berlinDate(), match.home.name, match.away.name, action.score);
 }
 
-function buildPost(event, action, ownership, managerMap, { degraded = false } = {}) {
+function buildPost(event, action, ownership, managerMap, { degraded = false, leagueLabel = "187 KICKBASEBANDE" } = {}) {
   const match = teams(event);
   const playerOwner = findOwnerInOwnershipSnapshot(action.playerName, ownership);
   const tag = ownerTag(playerOwner, managerMap);
@@ -771,7 +781,7 @@ function buildPost(event, action, ownership, managerMap, { degraded = false } = 
           `**${escapeDiscord(match.home.name)} ${action.score} ${escapeDiscord(match.away.name)}**`,
           `⏱️ **${action.minute}. Minute**`,
         ].filter(Boolean).join("\n"),
-        footer: `187 KICKBASEBANDE • LIVE • ${MARKER}${action.key}${semanticActionKey(event, action) ? ` • ${semanticActionKey(event, action)}` : ""}`,
+        footer: `${leagueLabel} • LIVE • ${MARKER}${action.key}${semanticActionKey(event, action) ? ` • ${semanticActionKey(event, action)}` : ""}`,
       }),
       mentions: [...new Set([tag.userId, assistTag.userId].filter(Boolean))],
       playerOwner,
@@ -795,7 +805,7 @@ function buildPost(event, action, ownership, managerMap, { degraded = false } = 
           `**${escapeDiscord(match.home.name)} vs. ${escapeDiscord(match.away.name)}**`,
           `⏱️ **${action.minute}. Minute**`,
         ].filter(Boolean).join("\n"),
-        footer: `187 KICKBASEBANDE • LIVE • ${MARKER}${action.key}`,
+        footer: `${leagueLabel} • LIVE • ${MARKER}${action.key}`,
       }),
       mentions: tag.userId ? [tag.userId] : [],
       playerOwner,
@@ -816,7 +826,7 @@ function buildPost(event, action, ownership, managerMap, { degraded = false } = 
         "",
         "ℹ️ Art und Schwere der Verletzung werden nicht geraten.",
       ].join("\n"),
-      footer: `187 KICKBASEBANDE • LIVE • ${MARKER}${action.key}`,
+      footer: `${leagueLabel} • LIVE • ${MARKER}${action.key}`,
     }),
     mentions: tag.userId ? [tag.userId] : [],
     playerOwner,
@@ -833,15 +843,17 @@ function preferRicherInjury(oldAction, newAction) {
   return newAction;
 }
 
-async function processGuild(guild) {
-  if (runningGuilds.has(guild.id)) return;
-  runningGuilds.add(guild.id);
+async function processGuild(guild, league = null) {
+  const stateKey = feedKey(guild.id, league);
+  if (runningGuilds.has(stateKey)) return;
+  runningGuilds.add(stateKey);
 
   try {
-    const channel = await guild.channels.fetch(CHANNEL_ID).catch(() => null);
+    const channelId = league?.livetickerChannelId || CHANNEL_ID;
+    const channel = await guild.channels.fetch(channelId).catch(() => null);
     if (!channel?.isTextBased?.() || !channel?.messages?.fetch) return;
 
-    let state = states.get(guild.id);
+    let state = states.get(stateKey);
     if (!state) {
       state = {
         hydrated: false,
@@ -854,7 +866,7 @@ async function processGuild(guild) {
         goalMessages: new Map(),
         ownershipUnavailableSince: null,
       };
-      states.set(guild.id, state);
+      states.set(stateKey, state);
     }
 
     if (!state.hydrated) {
@@ -862,7 +874,9 @@ async function processGuild(guild) {
       state.seen = recovered.seen;
       state.goalMessages = recovered.goalMessages;
       state.hydrated = true;
-      console.log(`⚽ Bundesliga V5 recovery: ${state.seen.size} marker(s)`);
+      console.log(league
+        ? `⚽ Bundesliga V5 recovery (${league.label}): ${state.seen.size} marker(s)`
+        : `⚽ Bundesliga V5 recovery: ${state.seen.size} marker(s)`);
     }
 
     let board;
@@ -1029,7 +1043,7 @@ async function processGuild(guild) {
     if (!ready.length && !state.pendingOwnershipEdits.size && !assistCorrections.length) return;
 
     const [ownership, managerMap] = await Promise.all([
-      ownershipWithTimeout(),
+      ownershipWithTimeout(league),
       discordManagerMap(guild),
     ]);
 
@@ -1077,7 +1091,7 @@ async function processGuild(guild) {
               ? null
               : verifiedAssist || remembered?.assist || pending.action.assist || null,
           };
-          const corrected = buildPost(pending.event, actionWithAssist, ownership, managerMap);
+          const corrected = buildPost(pending.event, actionWithAssist, ownership, managerMap, { leagueLabel: league?.leagueName || "187 KICKBASEBANDE" });
           await original.edit({ embeds: [corrected.embed], allowedMentions: { users: [], parse: [] } });
           if (semantic && actionWithAssist.assist) {
             state.goalMessages.set(semantic, {
@@ -1117,7 +1131,7 @@ async function processGuild(guild) {
       const semantic = semanticActionKey(event, action);
       if (state.seen.has(action.key) || (semantic && state.seen.has(semantic))) continue;
 
-      const post = buildPost(event, action, effectiveOwnership, managerMap, { degraded: !ownership.ok });
+      const post = buildPost(event, action, effectiveOwnership, managerMap, { degraded: !ownership.ok, leagueLabel: league?.leagueName || "187 KICKBASEBANDE" });
       const sent = await channel.send({
         embeds: [post.embed],
         allowedMentions: { users: post.mentions, parse: [] },
@@ -1157,11 +1171,11 @@ async function processGuild(guild) {
       ].filter(Boolean).join(" "));
     }
   } catch (error) {
-    const state = states.get(guild.id);
+    const state = states.get(stateKey);
     if (state) state.lastPollError = `${error?.message || error}`;
     console.error(`❌ Bundesliga V5 poll failed for ${guild.id}:`, error?.message || error);
   } finally {
-    runningGuilds.delete(guild.id);
+    runningGuilds.delete(stateKey);
   }
 }
 
@@ -1171,11 +1185,11 @@ async function processGuild(guild) {
  * can differentiate ESPN API failures, missing event details, queued actions,
  * and Kickbase ownership restrictions.
  */
-export async function diagnoseBundesligaLiveFeed(guildId = null) {
-  const state = guildId ? states.get(guildId) : null;
+export async function diagnoseBundesligaLiveFeed(guildId = null, league = null) {
+  const state = guildId ? states.get(feedKey(guildId, league)) : null;
   const report = {
     date: berlinDate(),
-    channelId: CHANNEL_ID,
+    channelId: league?.livetickerChannelId || CHANNEL_ID,
     todayGames: 0,
     eligibleGames: 0,
     liveGames: 0,
@@ -1244,13 +1258,16 @@ export async function diagnoseBundesligaLiveFeed(guildId = null) {
   return report;
 }
 
-export function startBundesligaLiveFeedSchedulerV5(client) {
+export function startBundesligaLiveFeedSchedulerV5(client, league = null) {
   const run = async () => {
-    for (const guild of client.guilds.cache.values()) await processGuild(guild);
+    for (const guild of client.guilds.cache.values()) await processGuild(guild, league);
   };
 
   setTimeout(() => run().catch(() => null), 8_000);
-  console.log(`⚽ Bundesliga live feed V5 ready: channel=${CHANNEL_ID}, interval=${POLL_MS}ms, goal-settle=${GOAL_SETTLE_MS}ms, injury-settle=${INJURY_SETTLE_MS}ms`);
+  const channelId = league?.livetickerChannelId || CHANNEL_ID;
+  console.log(league
+    ? `⚽ Bundesliga live feed V5 ready (${league.label}): channel=${channelId}, interval=${POLL_MS}ms, goal-settle=${GOAL_SETTLE_MS}ms, injury-settle=${INJURY_SETTLE_MS}ms`
+    : `⚽ Bundesliga live feed V5 ready: channel=${CHANNEL_ID}, interval=${POLL_MS}ms, goal-settle=${GOAL_SETTLE_MS}ms, injury-settle=${INJURY_SETTLE_MS}ms`);
   return setInterval(() => run().catch(() => null), POLL_MS);
 }
 

@@ -145,13 +145,15 @@ async function seedCurrentManagers(guild, role) {
   return { attempted: true, added, failed };
 }
 
-export async function getLivetickerNotificationEnabledUserIds(guild, userIds) {
+// The role defaults to the Liga-1 notification role. Liga-2 feeds pass their
+// own role (the Discord "Liga 2" role) so only that league's members ping.
+export async function getLivetickerNotificationEnabledUserIds(guild, userIds, roleId = LIVETICKER_NOTIFICATION_ROLE_ID) {
   const uniqueIds = [...new Set((userIds || []).filter(Boolean).map(String))];
   const enabled = new Set();
 
   await Promise.all(uniqueIds.map(async userId => {
     const member = await fetchMember(guild, userId);
-    if (member?.roles?.cache?.has(LIVETICKER_NOTIFICATION_ROLE_ID)) enabled.add(userId);
+    if (member?.roles?.cache?.has(roleId)) enabled.add(userId);
   }));
 
   return enabled;

@@ -7,10 +7,24 @@ const REQUEST_TIMEOUT_MS = Math.max(3000, Number(process.env.KICKBASE_API_TIMEOU
 const CACHE_MS = Math.max(180000, Number(process.env.KBB_OWNERSHIP_CACHE_MS || 300000));
 
 let cachedToken = String(process.env.KICKBASE_TOKEN || "").trim() || null;
-let cachedLeagueId = String(process.env.KICKBASE_LEAGUE_ID || "").trim() || null;
-let snapshotCache = { expiresAt: 0, value: null };
-let pendingSnapshot = null;
+// League IDs, snapshots and in-flight snapshot builds are kept per league
+// context (see leagueContext.js) so Liga 1 and Liga 2 never share owner
+// data. The Kickbase account token stays shared: both leagues belong to the
+// same account. Without a context everything resolves Liga 1 as before.
+const leagueIdCache = new Map();
+const configuredLeague1Id = String(process.env.KICKBASE_LEAGUE_ID || "").trim() || null;
+if (configuredLeague1Id) leagueIdCache.set("liga1", configuredLeague1Id);
+const snapshotCaches = new Map();
+const pendingSnapshots = new Map();
 let pendingLogin = null;
+
+function leagueKeyOf(league) {
+  return league?.key || "liga1";
+}
+
+function leagueNameOf(league) {
+  return league?.leagueName || DEFAULT_LEAGUE_NAME;
+}
 
 export function normalizeKickbasePlayerName(value) {
   return String(value || "")
@@ -92,24 +106,28 @@ async function apiGet(path) {
   return result.data;
 }
 
-async function resolveLeagueId() {
-  if (cachedLeagueId) return cachedLeagueId;
+async function resolveLeagueId(league = null) {
+  const key = leagueKeyOf(league);
+  if (leagueIdCache.has(key)) return leagueIdCache.get(key);
 
-  const configured = String(process.env.KICKBASE_LEAGUE_ID || "").trim();
+  const configured = String(league?.leagueId || (key === "liga1" ? process.env.KICKBASE_LEAGUE_ID || "" : "")).trim();
   if (configured) {
-    cachedLeagueId = configured;
-    return cachedLeagueId;
+    leagueIdCache.set(key, configured);
+    return configured;
   }
 
   for (const path of ["/leagues", "/leagues/selection"]) {
     try {
       const data = await apiGet(path);
       const leagues = Array.isArray(data?.it) ? data.it : Array.isArray(data) ? data : [];
-      const wanted = normalizeKickbasePlayerName(DEFAULT_LEAGUE_NAME);
+      const wanted = normalizeKickbasePlayerName(leagueNameOf(league));
       const match = leagues.find(item => normalizeKickbasePlayerName(item?.n ?? item?.name) === wanted);
       if (match) {
-        cachedLeagueId = String(match.i ?? match.id ?? "").trim() || null;
-        if (cachedLeagueId) return cachedLeagueId;
+        const resolved = String(match.i ?? match.id ?? "").trim() || null;
+        if (resolved) {
+          leagueIdCache.set(key, resolved);
+          return resolved;
+        }
       }
     } catch (error) {
       console.warn(`⚠️ Kickbase league discovery failed ${path}: ${error?.message || error}`);
@@ -382,13 +400,40 @@ export function findSimilarOwnershipPlayers(playerNameToFind, snapshot, limit = 
     .map(entry => entry.player);
 }
 
-export async function getReliableKickbaseOwnership({ force = false } = {}) {
-  if (!force && snapshotCache.value?.ok && snapshotCache.expiresAt > Date.now()) return snapshotCache.value;
-  if (pendingSnapshot) return pendingSnapshot;
+// A successful HTTP response is not necessarily a usable owner index.
+// Do not publish dozens of ownerless live events during a Kickbase outage.
+// Liga 1 keeps its historical absolute check: the league has 13 active
+// managers since Raps left, and a stale hosting variable of 14 must never
+// make this index appear incomplete. Liga 2 has no pinned target yet, so
+// completeness there is judged relative to the managers actually found in
+// that league (KICKBASE_LEAGUE2_MANAGER_TARGET can pin an absolute value).
+function ownershipSnapshotComplete({ managers, loadedManagers, players }, league) {
+  const target = league?.expectedManagers;
+  if (Number.isFinite(target) && target > 0) {
+    return managers.length >= Math.ceil(target * 0.85)
+      && loadedManagers.size >= Math.ceil(target * 0.85)
+      && players.length >= Math.max(20, loadedManagers.size * 7);
+  }
+  if (league && league.key !== "liga1") {
+    return managers.length >= 3
+      && loadedManagers.size >= Math.ceil(managers.length * 0.85)
+      && players.length >= Math.max(20, loadedManagers.size * 7);
+  }
+  const expectedManagers = ACTIVE_MANAGER_TARGET;
+  return managers.length >= Math.ceil(expectedManagers * 0.85)
+    && loadedManagers.size >= Math.ceil(expectedManagers * 0.85)
+    && players.length >= Math.max(20, loadedManagers.size * 7);
+}
 
-  pendingSnapshot = (async () => {
+export async function getReliableKickbaseOwnership({ force = false, league = null } = {}) {
+  const key = leagueKeyOf(league);
+  const cache = snapshotCaches.get(key) || { expiresAt: 0, value: null };
+  if (!force && cache.value?.ok && cache.expiresAt > Date.now()) return cache.value;
+  if (pendingSnapshots.has(key)) return pendingSnapshots.get(key);
+
+  const pending = (async () => {
     try {
-      const leagueId = await resolveLeagueId();
+      const leagueId = await resolveLeagueId(league);
       if (!leagueId) return { ok: false, code: "LEAGUE_NOT_FOUND", error: "Kickbase-Liga konnte nicht gefunden werden." };
 
       let live = { managers: [], players: [] };
@@ -403,7 +448,8 @@ export async function getReliableKickbaseOwnership({ force = false } = {}) {
       const players = mergePlayers(squadPlayers, live.players);
       const stats = {
         leagueId,
-        leagueName: DEFAULT_LEAGUE_NAME,
+        leagueName: leagueNameOf(league),
+        leagueKey: key,
         managers,
         players,
         livePlayerCount: live.players.length,
@@ -412,15 +458,8 @@ export async function getReliableKickbaseOwnership({ force = false } = {}) {
         fetchedAt: new Date().toISOString(),
       };
 
-      // A successful HTTP response is not necessarily a usable owner index.
-      // Do not publish dozens of ownerless live events during a Kickbase outage.
-      // The league has 13 active managers since Raps left. A stale hosting
-      // variable of 14 must never make this index appear incomplete.
-      const expectedManagers = ACTIVE_MANAGER_TARGET;
       const loadedManagers = new Set(squadPlayers.map(player => player.managerId).filter(Boolean));
-      const valid = managers.length >= Math.ceil(expectedManagers * 0.85)
-        && loadedManagers.size >= Math.ceil(expectedManagers * 0.85)
-        && players.length >= Math.max(20, loadedManagers.size * 7);
+      const valid = ownershipSnapshotComplete({ managers, loadedManagers, players }, league);
       const value = valid
         ? { ok: true, ...stats }
         : {
@@ -429,17 +468,18 @@ export async function getReliableKickbaseOwnership({ force = false } = {}) {
             error: `Besitzerindex unvollständig: ${managers.length} Manager, ${stats.managersWithRoster} Manager mit Kader, ${squadPlayers.length} Kaderspieler, ${live.players.length} Live-Spieler.`,
             ...stats,
           };
-      console.log(`👤 Kickbase owner health: ${value.ok ? "OK" : "INCOMPLETE"}, managers=${managers.length}, squads=${squadPlayers.length}, live=${live.players.length}, merged=${players.length}`);
-      if (value.ok) snapshotCache = { value, expiresAt: Date.now() + CACHE_MS };
+      console.log(`👤 Kickbase owner health (${key}): ${value.ok ? "OK" : "INCOMPLETE"}, managers=${managers.length}, squads=${squadPlayers.length}, live=${live.players.length}, merged=${players.length}`);
+      if (value.ok) snapshotCaches.set(key, { value, expiresAt: Date.now() + CACHE_MS });
       return value;
     } catch (error) {
       return { ok: false, code: "API_ERROR", error: error?.message || "Kickbase-Besitzerdaten konnten nicht geladen werden." };
     }
   })();
+  pendingSnapshots.set(key, pending);
 
   try {
-    return await pendingSnapshot;
+    return await pending;
   } finally {
-    pendingSnapshot = null;
+    if (pendingSnapshots.get(key) === pending) pendingSnapshots.delete(key);
   }
 }

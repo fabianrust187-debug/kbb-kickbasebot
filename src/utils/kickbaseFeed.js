@@ -4,7 +4,18 @@ const DEFAULT_LEAGUE_NAME = process.env.KICKBASE_LEAGUE_NAME || "187 KICKBASEBAN
 const REQUEST_TIMEOUT_MS = Number(process.env.KICKBASE_API_TIMEOUT_MS || 10000);
 
 let cachedToken = String(process.env.KICKBASE_TOKEN || "").trim() || null;
-let cachedLeagueId = String(process.env.KICKBASE_LEAGUE_ID || "").trim() || null;
+// League IDs are cached per league context (see leagueContext.js). Without a
+// context this resolves Liga 1 exactly as before.
+const configuredLeague1Id = String(process.env.KICKBASE_LEAGUE_ID || "").trim() || null;
+const leagueIdCache = new Map(configuredLeague1Id ? [["liga1", configuredLeague1Id]] : []);
+
+function leagueKeyOf(league) {
+  return league?.key || "liga1";
+}
+
+function leagueNameOf(league) {
+  return league?.leagueName || DEFAULT_LEAGUE_NAME;
+}
 
 function normalize(value) {
   return String(value || "")
@@ -132,13 +143,14 @@ async function apiGet(path, query = null) {
   return result.data;
 }
 
-async function resolveLeagueId() {
-  if (cachedLeagueId) return cachedLeagueId;
+async function resolveLeagueId(league = null) {
+  const key = leagueKeyOf(league);
+  if (leagueIdCache.has(key)) return leagueIdCache.get(key);
 
-  const configured = String(process.env.KICKBASE_LEAGUE_ID || "").trim();
+  const configured = String(league?.leagueId || (key === "liga1" ? process.env.KICKBASE_LEAGUE_ID || "" : "")).trim();
   if (configured) {
-    cachedLeagueId = configured;
-    return cachedLeagueId;
+    leagueIdCache.set(key, configured);
+    return configured;
   }
 
   const data = await apiGet("/leagues");
@@ -150,10 +162,13 @@ async function resolveLeagueId() {
         ? data
         : [];
 
-  const wanted = normalize(DEFAULT_LEAGUE_NAME);
+  const wanted = normalize(leagueNameOf(league));
   const match = leagues.find(entry => normalize(entry?.n ?? entry?.name) === wanted);
-  cachedLeagueId = match ? String(match.i ?? match.id ?? "").trim() || null : null;
-  return cachedLeagueId;
+  const resolved = match ? String(match.i ?? match.id ?? "").trim() || null : null;
+  // Only cache positive results, mirroring the previous behaviour where a
+  // missing league was retried on the next poll instead of cached forever.
+  if (resolved) leagueIdCache.set(key, resolved);
+  return resolved;
 }
 
 function extractFeed(data) {
@@ -235,16 +250,16 @@ export function formatTransferPrice(value) {
   return `${new Intl.NumberFormat("de-DE", { maximumFractionDigits: 0 }).format(Math.round(number))} €`;
 }
 
-export async function getLatestLeagueTransfers({ limit = 10 } = {}) {
+export async function getLatestLeagueTransfers({ limit = 10, league = null } = {}) {
   const safeLimit = Math.max(1, Math.min(15, Number(limit) || 10));
 
   try {
-    const leagueId = await resolveLeagueId();
+    const leagueId = await resolveLeagueId(league);
     if (!leagueId) {
       return {
         ok: false,
         code: "LEAGUE_NOT_FOUND",
-        error: `Kickbase-Liga \"${DEFAULT_LEAGUE_NAME}\" konnte nicht gefunden werden.`,
+        error: `Kickbase-Liga \"${leagueNameOf(league)}\" konnte nicht gefunden werden.`,
       };
     }
 
@@ -268,7 +283,8 @@ export async function getLatestLeagueTransfers({ limit = 10 } = {}) {
     return {
       ok: true,
       leagueId,
-      leagueName: DEFAULT_LEAGUE_NAME,
+      leagueName: leagueNameOf(league),
+      leagueKey: leagueKeyOf(league),
       transfers: enriched,
       fetchedAt: new Date().toISOString(),
       source: "kickbase-v4-unofficial-activitiesFeed",

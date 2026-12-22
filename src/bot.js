@@ -27,6 +27,7 @@ import {
   handleLivetickerNotificationButton,
   installLivetickerNotificationSendGuard,
 } from "./utils/liveTickerNotifications.js";
+import { LEAGUE_2 } from "./utils/leagueContext.js";
 
 const client = new Client({
   intents: [
@@ -58,7 +59,9 @@ client.once(Events.ClientReady, async () => {
 
   // One shared production channel for transfers + Bundesliga live events.
   // Set before dynamically importing the livefeed module because that module reads
-  // KBB_GOAL_CHANNEL_ID during module initialization.
+  // KBB_GOAL_CHANNEL_ID during module initialization. This only feeds the
+  // Liga-1 default channel; the Liga-2 instances below always use the fixed
+  // channel from their league context and never read this variable.
   process.env.KBB_GOAL_CHANNEL_ID = LIVETICKER_CHANNEL_ID;
 
   // Give the existing Discord recovery a short head start. Discloud deployments can
@@ -84,10 +87,28 @@ client.once(Events.ClientReady, async () => {
     console.error(`❌ Kickbase transfer feed startup: ${error?.message || error}`);
   }
 
+  // Second league ("187 ZWEITELIGABANDE"): same feeds, separate league
+  // context, own liveticker channel in the "Bundesliga 2" category and
+  // owner data from Liga 2. A Liga-2 startup failure must not take the
+  // running Liga-1 feeds down, so it only logs without touching
+  // startupHealthy.
+  try {
+    startKickbaseTransferFeedScheduler(client, LEAGUE_2);
+    console.log(`💸 Automatic Kickbase transfer feed scheduler started for ${LEAGUE_2.label} in liveticker ${LEAGUE_2.livetickerChannelId}.`);
+  } catch (error) {
+    console.error(`❌ Kickbase transfer feed startup (${LEAGUE_2.label}): ${error?.message || error}`);
+  }
+
   try {
     const { startBundesligaLiveFeedSchedulerV5 } = await import("./utils/bundesligaLiveFeedSchedulerV5.js");
     startBundesligaLiveFeedSchedulerV5(client);
     console.log(`⚽ Bundesliga live feed V5 scheduler started in liveticker ${LIVETICKER_CHANNEL_ID}.`);
+    try {
+      startBundesligaLiveFeedSchedulerV5(client, LEAGUE_2);
+      console.log(`⚽ Bundesliga live feed V5 scheduler started for ${LEAGUE_2.label} in liveticker ${LEAGUE_2.livetickerChannelId}.`);
+    } catch (error) {
+      console.error(`❌ Bundesliga live feed V5 startup (${LEAGUE_2.label}): ${error?.stack || error}`);
+    }
   } catch (error) {
     startupHealthy = false;
     console.error(`❌ Bundesliga live feed V5 startup: ${error?.stack || error}`);

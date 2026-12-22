@@ -7,6 +7,7 @@ import {
   LIVETICKER_CHANNEL_ID,
   getLivetickerNotificationEnabledUserIds,
 } from "./liveTickerNotifications.js";
+import { leagueStateKey } from "./leagueContext.js";
 
 const POLL_INTERVAL_MS = Math.max(30_000, Number(process.env.KBB_TRANSFER_FEED_INTERVAL_MS || 60_000));
 const INITIAL_BACKFILL = Math.max(0, Math.min(15, Number(process.env.KBB_TRANSFER_INITIAL_BACKFILL || 0)));
@@ -116,7 +117,7 @@ function formatWhen(createdAt) {
   return `<t:${timestamp}:f> • <t:${timestamp}:R>`;
 }
 
-function buildTransferPost(transfer, discordManagerMap, notificationEnabledIds) {
+function buildTransferPost(transfer, discordManagerMap, notificationEnabledIds, leagueName = "187 KICKBASEBANDE") {
   const key = transferKey(transfer);
   const buyer = managerLabel(transfer.buyer, discordManagerMap, notificationEnabledIds);
   const seller = transfer.seller === "KICKBASE"
@@ -136,7 +137,7 @@ function buildTransferPost(transfer, discordManagerMap, notificationEnabledIds) 
       "",
       formatWhen(transfer.createdAt),
     ].join("\n"),
-    footer: `187 KICKBASEBANDE • ${MARKER_PREFIX}${key}`,
+    footer: `${leagueName} • ${MARKER_PREFIX}${key}`,
   });
 
   return {
@@ -154,18 +155,24 @@ function sortOldestFirst(transfers) {
   });
 }
 
-async function processGuild(guild) {
-  if (runningGuilds.has(guild.id)) return;
-  runningGuilds.add(guild.id);
+// One scheduler instance per league. State and the running guard are keyed
+// by guild + league so the Liga-1 and Liga-2 feeds on the same server never
+// share dedup state or block each other. Without a league this is exactly
+// the historical Liga-1 feed.
+async function processGuild(guild, league = null) {
+  const stateKey = leagueStateKey(guild.id, league);
+  if (runningGuilds.has(stateKey)) return;
+  runningGuilds.add(stateKey);
 
   try {
-    const channel = await guild.channels.fetch(LIVETICKER_CHANNEL_ID).catch(() => null);
+    const channelId = league?.livetickerChannelId || LIVETICKER_CHANNEL_ID;
+    const channel = await guild.channels.fetch(channelId).catch(() => null);
     if (!channel?.isTextBased?.() || !channel?.messages?.fetch) return;
 
-    let state = guildStates.get(guild.id);
+    let state = guildStates.get(stateKey);
     if (!state) {
       state = { hydrated: false, bootstrapped: false, seen: new Set() };
-      guildStates.set(guild.id, state);
+      guildStates.set(stateKey, state);
     }
 
     if (!state.hydrated) {
@@ -174,7 +181,7 @@ async function processGuild(guild) {
       console.log(`💸 Transfer feed recovery ${guild.name}: ${state.seen.size} known transfer marker(s)`);
     }
 
-    const result = await getLatestLeagueTransfers({ limit: 15 });
+    const result = await getLatestLeagueTransfers({ limit: 15, league });
     if (!result.ok) {
       console.warn(`⚠️ Transfer feed poll failed for ${guild.id}: ${result.error || result.code || "unknown error"}`);
       return;
@@ -201,10 +208,10 @@ async function processGuild(guild) {
 
     const discordManagerMap = await buildDiscordManagerMap(guild);
     const managerUserIds = [...new Set([...discordManagerMap.values()].filter(Boolean).map(String))];
-    const notificationEnabledIds = await getLivetickerNotificationEnabledUserIds(guild, managerUserIds);
+    const notificationEnabledIds = await getLivetickerNotificationEnabledUserIds(guild, managerUserIds, league?.notificationRoleId);
 
     for (const transfer of sortOldestFirst(unseen)) {
-      const post = buildTransferPost(transfer, discordManagerMap, notificationEnabledIds);
+      const post = buildTransferPost(transfer, discordManagerMap, notificationEnabledIds, league?.leagueName);
       if (state.seen.has(post.key)) continue;
 
       const sent = await channel.send({
@@ -220,14 +227,14 @@ async function processGuild(guild) {
       console.log(`✅ Transfer feed posted in liveticker: ${transfer.buyer} -> ${transfer.playerName} (${post.key})`);
     }
   } finally {
-    runningGuilds.delete(guild.id);
+    runningGuilds.delete(stateKey);
   }
 }
 
-export function startKickbaseTransferFeedScheduler(client) {
+export function startKickbaseTransferFeedScheduler(client, league = null) {
   const run = async () => {
     for (const guild of client.guilds.cache.values()) {
-      await processGuild(guild).catch(error => {
+      await processGuild(guild, league).catch(error => {
         console.error(`❌ Transfer feed scheduler failed for ${guild.id}:`, error?.message || error);
       });
     }
@@ -235,6 +242,9 @@ export function startKickbaseTransferFeedScheduler(client) {
 
   setTimeout(() => run().catch(() => null), 15_000);
 
-  console.log(`💸 Kickbase transfer feed active: channel=${LIVETICKER_CHANNEL_ID}, interval=${POLL_INTERVAL_MS}ms`);
+  const channelId = league?.livetickerChannelId || LIVETICKER_CHANNEL_ID;
+  console.log(league
+    ? `💸 Kickbase transfer feed active (${league.label}): channel=${channelId}, interval=${POLL_INTERVAL_MS}ms`
+    : `💸 Kickbase transfer feed active: channel=${LIVETICKER_CHANNEL_ID}, interval=${POLL_INTERVAL_MS}ms`);
   return setInterval(() => run().catch(() => null), POLL_INTERVAL_MS);
 }

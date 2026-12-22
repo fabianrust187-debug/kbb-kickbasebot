@@ -7,7 +7,12 @@ const RETRY_STATUSES = new Set([429, 500, 502, 503, 504]);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 let cachedToken = String(process.env.KICKBASE_TOKEN || "").trim() || null;
-let cachedLeagueId = String(process.env.KICKBASE_LEAGUE_ID || "").trim() || null;
+// League IDs are cached per league context (see leagueContext.js). All
+// current callers use the default Liga-1 resolution; the per-key cache only
+// prepares the same separation the feeds already use.
+const leagueIdCache = new Map();
+const configuredLeague1Id = String(process.env.KICKBASE_LEAGUE_ID || "").trim() || null;
+if (configuredLeague1Id) leagueIdCache.set("liga1", configuredLeague1Id);
 let pendingLogin = null;
 
 function normalize(value) {
@@ -256,23 +261,25 @@ async function apiGet(path, query = null) {
   throw new Error(`Kickbase API request failed after retries for ${path}.`);
 }
 
-async function resolveLeagueId() {
-  if (cachedLeagueId) return cachedLeagueId;
+async function resolveLeagueId(league = null) {
+  const key = league?.key || "liga1";
+  if (leagueIdCache.has(key)) return leagueIdCache.get(key);
 
-  const configured = String(process.env.KICKBASE_LEAGUE_ID || "").trim();
+  const configured = String(league?.leagueId || (key === "liga1" ? process.env.KICKBASE_LEAGUE_ID || "" : "")).trim();
   if (configured) {
-    cachedLeagueId = configured;
-    return cachedLeagueId;
+    leagueIdCache.set(key, configured);
+    return configured;
   }
 
   const data = await apiGet("/leagues");
   const leagues = extractArray(data);
-  const wanted = normalize(DEFAULT_LEAGUE_NAME);
+  const wanted = normalize(league?.leagueName || DEFAULT_LEAGUE_NAME);
 
   const match = leagues.find(entry => normalize(entry?.n ?? entry?.name) === wanted);
   if (match) {
-    cachedLeagueId = String(match.i ?? match.id ?? "").trim() || null;
-    return cachedLeagueId;
+    const resolved = String(match.i ?? match.id ?? "").trim() || null;
+    if (resolved) leagueIdCache.set(key, resolved);
+    return resolved;
   }
 
   return null;
